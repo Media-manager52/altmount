@@ -16,8 +16,10 @@ import {
 	useQueueStats,
 	useResetSystemStats,
 } from "../hooks/useApi";
+import { useMediaManagerMode } from "../hooks/useMediaManagerMode";
 
 export function Dashboard() {
+	const { simplified, isLoading: modeLoading } = useMediaManagerMode();
 	const { error: queueError } = useQueueStats();
 	const { error: healthError } = useHealthStats();
 	const { data: poolMetrics } = usePoolMetrics();
@@ -220,7 +222,8 @@ export function Dashboard() {
 				</ProviderStatusTable>
 			)}
 
-			<IndexerHealth />
+			{/* Media Manager searches the indexers itself. */}
+			{!modeLoading && !simplified && <IndexerHealth />}
 		</div>
 	);
 }

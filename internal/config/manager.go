@@ -86,7 +86,16 @@ type Config struct {
 	// it; a negative value leaves the runtime default. GOMEMLIMIT in the
 	// environment always takes precedence.
 	MemoryLimitMB *int `yaml:"memory_limit_mb" mapstructure:"memory_limit_mb" json:"memory_limit_mb"`
+	// ManagedBy names the application that runs this AltMount for its owner.
+	// ManagedByMediaManager makes the web interface show only the settings
+	// that application uses (the owner can still choose to see everything).
+	// Empty shows every setting, as in upstream AltMount.
+	ManagedBy string `yaml:"managed_by,omitempty" mapstructure:"managed_by" json:"managed_by"`
 }
+
+// ManagedByMediaManager is the ManagedBy value for an AltMount installed and
+// controlled by Media Manager.
+const ManagedByMediaManager = "media-manager"
 
 // Par2RepairConfig configures background PAR2 repair of missing usenet
 // articles. Repaired article payloads are persisted under
@@ -1225,6 +1234,10 @@ func (c *Config) GetDownloadClientBaseURL() string {
 func (c *Config) Validate() error {
 	if c.WebDAV.Port <= 0 || c.WebDAV.Port > 65535 {
 		return fmt.Errorf("webdav port must be between 1 and 65535")
+	}
+
+	if c.ManagedBy != "" && c.ManagedBy != ManagedByMediaManager {
+		return fmt.Errorf("managed_by must be empty or %q", ManagedByMediaManager)
 	}
 
 	if c.Peernet.isUnset() {

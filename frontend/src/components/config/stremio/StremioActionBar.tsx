@@ -9,6 +9,9 @@ interface StremioActionBarProps {
 	downloadKey?: string;
 	onToggleEnabled: (enabled: boolean) => void;
 	isReadOnly?: boolean;
+	// Hide the addon manifest and install actions (Media Manager does not use
+	// AltMount's own addon).
+	hideAddonLinks?: boolean;
 }
 
 export function StremioActionBar({
@@ -17,6 +20,7 @@ export function StremioActionBar({
 	downloadKey,
 	onToggleEnabled,
 	isReadOnly = false,
+	hideAddonLinks = false,
 }: StremioActionBarProps) {
 	const [copied, setCopied] = useState(false);
 	const [showQrModal, setShowQrModal] = useState(false);
@@ -162,62 +166,64 @@ export function StremioActionBar({
 				</div>
 
 				{/* Manifest URL Input & Actions */}
-				<div className="mt-5 space-y-3">
-					<div className="font-semibold text-base-content/70 text-xs">Manifest URL</div>
-					<div className="flex min-w-0 flex-col gap-2 sm:flex-row">
-						<div className="relative min-w-0 flex-1">
-							<input
-								type="text"
-								readOnly
-								value={enabled ? fullManifestUrl : "Enable Stremio integration above to activate"}
-								className="input input-bordered w-full min-w-0 font-mono text-base-content/90 text-xs"
-							/>
+				{!hideAddonLinks && (
+					<div className="mt-5 space-y-3">
+						<div className="font-semibold text-base-content/70 text-xs">Manifest URL</div>
+						<div className="flex min-w-0 flex-col gap-2 sm:flex-row">
+							<div className="relative min-w-0 flex-1">
+								<input
+									type="text"
+									readOnly
+									value={enabled ? fullManifestUrl : "Enable Stremio integration above to activate"}
+									className="input input-bordered w-full min-w-0 font-mono text-base-content/90 text-xs"
+								/>
+							</div>
+							<div className="flex shrink-0 items-center gap-2">
+								<button
+									type="button"
+									className="btn btn-outline btn-sm gap-1.5"
+									onClick={handleCopy}
+									disabled={!enabled}
+									title="Copy Manifest Link"
+								>
+									{copied ? (
+										<>
+											<Check className="h-3.5 w-3.5 text-success" />
+											<span className="text-success text-xs">Copied</span>
+										</>
+									) : (
+										<>
+											<Copy className="h-3.5 w-3.5" />
+											<span className="text-xs">Copy Link</span>
+										</>
+									)}
+								</button>
+								<button
+									type="button"
+									className="btn btn-outline btn-sm gap-1.5"
+									onClick={() => setShowQrModal(true)}
+									disabled={!enabled}
+									title="Open QR Code for Smart TV"
+								>
+									<QrCode className="h-3.5 w-3.5 text-primary" />
+									<span className="text-xs">QR Code</span>
+								</button>
+							</div>
 						</div>
-						<div className="flex shrink-0 items-center gap-2">
-							<button
-								type="button"
-								className="btn btn-outline btn-sm gap-1.5"
-								onClick={handleCopy}
-								disabled={!enabled}
-								title="Copy Manifest Link"
-							>
-								{copied ? (
-									<>
-										<Check className="h-3.5 w-3.5 text-success" />
-										<span className="text-success text-xs">Copied</span>
-									</>
-								) : (
-									<>
-										<Copy className="h-3.5 w-3.5" />
-										<span className="text-xs">Copy Link</span>
-									</>
-								)}
-							</button>
-							<button
-								type="button"
-								className="btn btn-outline btn-sm gap-1.5"
-								onClick={() => setShowQrModal(true)}
-								disabled={!enabled}
-								title="Open QR Code for Smart TV"
-							>
-								<QrCode className="h-3.5 w-3.5 text-primary" />
-								<span className="text-xs">QR Code</span>
-							</button>
-						</div>
-					</div>
 
-					{/* Deep-Link Install Button */}
-					<button
-						type="button"
-						className="btn btn-primary btn-block gap-2 shadow-lg shadow-primary/20"
-						onClick={handleInstall}
-						disabled={!enabled}
-					>
-						<Zap className="h-4 w-4" />
-						<span>Install to Stremio (Deep-Link stremio://)</span>
-						<ExternalLink className="h-3.5 w-3.5 opacity-70" />
-					</button>
-				</div>
+						{/* Deep-Link Install Button */}
+						<button
+							type="button"
+							className="btn btn-primary btn-block gap-2 shadow-lg shadow-primary/20"
+							onClick={handleInstall}
+							disabled={!enabled}
+						>
+							<Zap className="h-4 w-4" />
+							<span>Install to Stremio (Deep-Link stremio://)</span>
+							<ExternalLink className="h-3.5 w-3.5 opacity-70" />
+						</button>
+					</div>
+				)}
 			</div>
 
 			{/* QR Code Setup Modal */}

@@ -6,6 +6,7 @@ import {
 	Folder,
 	Globe,
 	HardDrive,
+	Info,
 	Link,
 	Network as NetworkIcon,
 	Radio,
@@ -48,6 +49,7 @@ import {
 	useTriggerLibrarySync,
 	useUpdateConfigSection,
 } from "../hooks/useConfig";
+import { useMediaManagerMode } from "../hooks/useMediaManagerMode";
 import type {
 	ArrsConfig,
 	AuthConfig,
@@ -90,6 +92,16 @@ const getIconComponent = (iconName: string) => {
 };
 
 // Define section groups for modern organization
+// Sections Media Manager does not use. They are hidden while Media Manager
+// runs this AltMount, unless the owner chooses to see every setting.
+const MEDIA_MANAGER_HIDDEN_SECTIONS = new Set<string>([
+	"webdav",
+	"sabnzbd",
+	"arrs",
+	"network",
+	"peernet",
+]);
+
 const SECTION_GROUPS = [
 	{
 		title: "Core Services",
@@ -120,30 +132,43 @@ export function ConfigurationPage() {
 	const { confirmAction } = useConfirm();
 	const navigate = useNavigate();
 	const { section } = useParams<{ section: string }>();
+	const {
+		isManaged,
+		simplified,
+		isLoading: modeLoading,
+		showAll,
+		setShowAll,
+	} = useMediaManagerMode();
 
-	// Get active section from URL parameter, default to webdav
+	// Get active section from URL parameter, default to webdav (the Usenet
+	// servers while Media Manager runs AltMount and webdav is hidden)
 	const activeSection = (() => {
-		if (!section) return "webdav";
-		// Redirect legacy rclone/fuse paths to mount
-		if (section === "rclone" || section === "fuse") return "mount" as ConfigSection;
-		// NZBLNK settings now live inside the Network section
-		if (section === "nzblnk") return "network" as ConfigSection;
-		const validSections = Object.keys(CONFIG_SECTIONS) as (ConfigSection | "system")[];
-		return validSections.includes(section as ConfigSection | "system")
-			? (section as ConfigSection | "system")
-			: "webdav";
+		const resolved = (() => {
+			if (!section) return "webdav";
+			// Redirect legacy rclone/fuse paths to mount
+			if (section === "rclone" || section === "fuse") return "mount" as ConfigSection;
+			// NZBLNK settings now live inside the Network section
+			if (section === "nzblnk") return "network" as ConfigSection;
+			const validSections = Object.keys(CONFIG_SECTIONS) as (ConfigSection | "system")[];
+			return validSections.includes(section as ConfigSection | "system")
+				? (section as ConfigSection | "system")
+				: "webdav";
+		})();
+		return simplified && MEDIA_MANAGER_HIDDEN_SECTIONS.has(resolved) ? "providers" : resolved;
 	})();
 
-	// Redirect to default section if no section is specified, or legacy paths
+	// Put the URL in line with the section shown: the default section if none
+	// is given, legacy paths, and hidden sections while simplified. Waits for
+	// the configuration so the default is known.
 	useEffect(() => {
-		if (!section) {
-			navigate("/config/webdav", { replace: true });
-		} else if (section === "rclone" || section === "fuse") {
-			navigate("/config/mount", { replace: true });
-		} else if (section === "nzblnk") {
-			navigate("/config/network", { replace: true });
+		if (modeLoading) return;
+		const target = `/config/${activeSection}`;
+		if (!section || section === "rclone" || section === "fuse" || section === "nzblnk") {
+			navigate(target, { replace: true });
+		} else if (section !== activeSection && simplified) {
+			navigate(target, { replace: true });
 		}
-	}, [section, navigate]);
+	}, [section, activeSection, simplified, modeLoading, navigate]);
 
 	const [restartRequiredConfigs, setRestartRequiredConfigs] = useState<string[]>([]);
 	const [isRestartBannerDismissed, setIsRestartBannerDismissed] = useState(() => {
@@ -397,6 +422,27 @@ export function ConfigurationPage() {
 				isDismissed={isRestartBannerDismissed}
 			/>
 
+			{isManaged && (
+				<div className="alert alert-info rounded-2xl shadow-sm">
+					<Info className="h-6 w-6" />
+					<div className="flex-1">
+						<div className="font-bold">Managed by Media Manager</div>
+						<div className="text-sm opacity-80">
+							{simplified
+								? "Settings Media Manager does not use are hidden. Change Usenet servers in Media Manager."
+								: "All settings are shown, including ones Media Manager does not use."}
+						</div>
+					</div>
+					<button
+						type="button"
+						className="btn btn-ghost btn-sm"
+						onClick={() => setShowAll(!showAll)}
+					>
+						{simplified ? "Show all settings" : "Show only what Media Manager uses"}
+					</button>
+				</div>
+			)}
+
 			{syncNeeded?.needs_sync && (
 				<div className="alert alert-warning rounded-2xl border border-warning/20 bg-warning/5 shadow-sm">
 					<AlertTriangle className="h-6 w-6" />
@@ -421,45 +467,54 @@ export function ConfigurationPage() {
 					{" "}
 					<div className="card border border-base-200 bg-base-100/50 shadow-sm backdrop-blur-md sm:sticky sm:top-24">
 						<div className="card-body p-2 sm:p-4">
-							{SECTION_GROUPS.map((group) => (
-								<div key={group.title} className="mb-4 last:mb-0">
-									<h3 className="mb-2 px-4 font-bold text-base-content/40 text-xs uppercase tracking-widest">
-										{group.title}
-									</h3>
-									<ul className="menu menu-md gap-1 p-0">
-										{group.sections.map((key) => {
-											const s = CONFIG_SECTIONS[key as ConfigSection | "system"];
-											if (s.hidden) return null;
-											const Icon = getIconComponent(s.icon);
-											const isActive = activeSection === key;
-											return (
-												<li key={key}>
-													<button
-														type="button"
-														aria-current={isActive ? "page" : undefined}
-														className={`flex items-center gap-3 rounded-xl py-3 pr-4 pl-6 transition-all ${
-															isActive
-																? "scale-[1.02] bg-primary font-bold text-primary-content shadow-lg shadow-primary/20"
-																: "text-base-content/70 hover:bg-base-200"
-														}`}
-														onClick={() => navigate(`/config/${key}`)}
-													>
-														<Icon className={`h-5 w-5 ${isActive ? "" : "text-base-content/40"}`} />
-														<div className="min-w-0 flex-1 text-left">
-															<div className="text-sm">{s.title}</div>
-														</div>
-														{!s.canEdit && (
-															<span className="badge badge-ghost badge-xs text-base-content/70">
-																🔒
-															</span>
-														)}
-													</button>
-												</li>
-											);
-										})}
-									</ul>
-								</div>
-							))}
+							{SECTION_GROUPS.map((group) => ({
+								...group,
+								sections: group.sections.filter(
+									(key) => !(simplified && MEDIA_MANAGER_HIDDEN_SECTIONS.has(key)),
+								),
+							}))
+								.filter((group) => group.sections.length > 0)
+								.map((group) => (
+									<div key={group.title} className="mb-4 last:mb-0">
+										<h3 className="mb-2 px-4 font-bold text-base-content/40 text-xs uppercase tracking-widest">
+											{group.title}
+										</h3>
+										<ul className="menu menu-md gap-1 p-0">
+											{group.sections.map((key) => {
+												const s = CONFIG_SECTIONS[key as ConfigSection | "system"];
+												if (s.hidden) return null;
+												const Icon = getIconComponent(s.icon);
+												const isActive = activeSection === key;
+												return (
+													<li key={key}>
+														<button
+															type="button"
+															aria-current={isActive ? "page" : undefined}
+															className={`flex items-center gap-3 rounded-xl py-3 pr-4 pl-6 transition-all ${
+																isActive
+																	? "scale-[1.02] bg-primary font-bold text-primary-content shadow-lg shadow-primary/20"
+																	: "text-base-content/70 hover:bg-base-200"
+															}`}
+															onClick={() => navigate(`/config/${key}`)}
+														>
+															<Icon
+																className={`h-5 w-5 ${isActive ? "" : "text-base-content/40"}`}
+															/>
+															<div className="min-w-0 flex-1 text-left">
+																<div className="text-sm">{s.title}</div>
+															</div>
+															{!s.canEdit && (
+																<span className="badge badge-ghost badge-xs text-base-content/70">
+																	🔒
+																</span>
+															)}
+														</button>
+													</li>
+												);
+											})}
+										</ul>
+									</div>
+								))}
 						</div>
 					</div>
 				</div>
@@ -483,7 +538,9 @@ export function ConfigurationPage() {
 											{CONFIG_SECTIONS[activeSection].title}
 										</h2>
 										<p className="mt-1 max-w-2xl break-words text-base-content/60 text-sm leading-relaxed">
-											{CONFIG_SECTIONS[activeSection].description}
+											{simplified && activeSection === "stremio"
+												? "Media Manager sends NZBs here and gets back links it can stream."
+												: CONFIG_SECTIONS[activeSection].description}
 										</p>
 									</div>
 								</div>

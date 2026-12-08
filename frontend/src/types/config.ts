@@ -32,6 +32,9 @@ export interface ConfigResponse {
 	api_key?: string;
 	download_key?: string;
 	profiler_enabled: boolean;
+	// "media-manager" when Media Manager runs this AltMount; the interface then
+	// shows only the settings Media Manager uses unless the owner asks for all.
+	managed_by?: string;
 }
 
 // Background PAR2 repair of missing usenet articles

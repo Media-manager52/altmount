@@ -10,6 +10,19 @@ if [[ "${ALTMOUNT_PRESET:-}" == "media-manager" && ! -e /config/config.yaml ]]; 
     echo "**** wrote Media Manager's AltMount settings to /config/config.yaml ****"
 fi
 
+# Installs Media Manager made before managed_by existed: mark them once as
+# managed by Media Manager, so the web interface shows only the settings it
+# uses. A later choice in the settings file is respected (marker file).
+managed_marker=/config/.media-manager-managed-by
+if [[ "${ALTMOUNT_PRESET:-}" == "media-manager" && -f /config/config.yaml && ! -e "${managed_marker}" ]]; then
+    if ! grep -q '^managed_by:' /config/config.yaml; then
+        [[ -n "$(tail -c1 /config/config.yaml)" ]] && echo >> /config/config.yaml
+        echo "managed_by: media-manager" >> /config/config.yaml
+        echo "**** marked this AltMount as managed by Media Manager ****"
+    fi
+    touch "${managed_marker}" && chown abc:abc "${managed_marker}" 2>/dev/null || true
+fi
+
 # An AltMount that ran another build before (the normal AltMount image swapped
 # for this one) keeps its settings, database and files untouched. As a
 # safety net, the first start of this build copies the database and the

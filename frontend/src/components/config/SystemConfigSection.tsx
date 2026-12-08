@@ -13,6 +13,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useConfirm } from "../../contexts/ModalContext";
 import { useToast } from "../../contexts/ToastContext";
 import { useRegenerateAPIKey } from "../../hooks/useAuth";
+import { useMediaManagerMode } from "../../hooks/useMediaManagerMode";
 import { copyToClipboard } from "../../lib/utils";
 import type { ConfigResponse, LogFormData } from "../../types/config";
 import { LoadingSpinner } from "../ui/LoadingSpinner";
@@ -131,6 +132,7 @@ export function SystemConfigSection({
 	isReadOnly = false,
 	isUpdating = false,
 }: SystemConfigSectionProps) {
+	const { simplified } = useMediaManagerMode();
 	const [formData, setFormData] = useState<LogFormData>({
 		file: config.log.file,
 		level: config.log.level,
@@ -237,7 +239,8 @@ export function SystemConfigSection({
 		<div className="min-w-0 space-y-10">
 			<div className="min-w-0 space-y-8">
 				{/* Updates */}
-				<UpdateSection />
+				{/* Media Manager updates its AltMount itself. */}
+				{!simplified && <UpdateSection />}
 
 				{/* Appearance */}
 				<div className="min-w-0 space-y-6 overflow-hidden rounded-2xl border-2 border-base-300/80 bg-base-200/60 p-6">

@@ -28,6 +28,15 @@ own settings page.
   (no login, FUSE mount at `/mnt/altmount`, SABnzbd API on). An existing
   config is never changed. Media Manager runs this AltMount only on its
   private Docker network.
+- **Settings managed by Media Manager:** with `managed_by: media-manager`
+  (written by the preset, and added once to earlier Media Manager installs),
+  the web interface shows only the settings Media Manager uses. Hidden: the
+  WebDAV, SABnzbd, ARR, network and peer network pages; AltMount's own Stremio
+  addon (search, scoring, display, manifest links); the updater; the rclone
+  mount engines; the storage migration; the dashboard's indexer statistics.
+  "Show all settings" brings everything back (kept in the browser). Without
+  `managed_by` (for example an AltMount switched from the normal image) every
+  setting is shown, as upstream.
 - **Switching from the normal AltMount:** the same settings, database and
   files work with this image (no database changes on top of upstream), so an
   existing AltMount can swap its image for this one. On the first start of

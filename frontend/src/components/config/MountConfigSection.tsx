@@ -15,6 +15,7 @@ import { apiClient } from "../../api/client";
 import { useConfirm } from "../../contexts/ModalContext";
 import { useToast } from "../../contexts/ToastContext";
 import { useRegenerateSymlinks } from "../../hooks/useApi";
+import { useMediaManagerMode } from "../../hooks/useMediaManagerMode";
 import type { FuseStatus } from "../../types/api";
 import type {
 	ConfigResponse,
@@ -32,6 +33,7 @@ interface MountConfigSectionProps {
 }
 
 export function MountConfigSection({ config, onUpdate, isUpdating }: MountConfigSectionProps) {
+	const { simplified } = useMediaManagerMode();
 	const [mountType, setMountType] = useState<MountType>(config.mount_type || "none");
 	const [mountPath, setMountPath] = useState(config.mount_path || "");
 	const [hasChanges, setHasChanges] = useState(false);
@@ -391,47 +393,51 @@ export function MountConfigSection({ config, onUpdate, isUpdating }: MountConfig
 	return (
 		<div className="space-y-10">
 			{/* Mount Type Selector */}
-			<div className="space-y-6">
-				<div className="flex items-center gap-2">
-					<h4 className="font-bold text-base-content/40 text-xs uppercase tracking-widest">
-						Select Engine
-					</h4>
-					<div className="h-px flex-1 bg-base-300/50" />
-				</div>
+			{/* Media Manager installs AltMount with its native mount; the rclone
+			    engines are not used then. */}
+			{!(simplified && config.mount_type === "fuse") && (
+				<div className="space-y-6">
+					<div className="flex items-center gap-2">
+						<h4 className="font-bold text-base-content/40 text-xs uppercase tracking-widest">
+							Select Engine
+						</h4>
+						<div className="h-px flex-1 bg-base-300/50" />
+					</div>
 
-				<div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-					{mountTypeOptions.map((option) => (
-						<label
-							key={option.value}
-							className={`relative cursor-pointer rounded-2xl border-2 p-5 transition-all hover:bg-base-200/50 ${
-								mountType === option.value
-									? "border-primary bg-primary/5 shadow-sm"
-									: "border-base-300 bg-base-100/50"
-							}`}
-						>
-							<div className="flex items-start gap-4">
-								<input
-									type="radio"
-									name="mount_type"
-									className="radio radio-primary radio-sm mt-1"
-									checked={mountType === option.value}
-									onChange={() => handleMountTypeChange(option.value)}
-								/>
-								<div className="min-w-0 flex-1">
-									<div
-										className={`font-bold text-sm ${mountType === option.value ? "text-primary" : "text-base-content/80"}`}
-									>
-										{option.label}
-									</div>
-									<div className="mt-1 break-words text-[11px] text-base-content/50 leading-relaxed">
-										{option.description}
+					<div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+						{mountTypeOptions.map((option) => (
+							<label
+								key={option.value}
+								className={`relative cursor-pointer rounded-2xl border-2 p-5 transition-all hover:bg-base-200/50 ${
+									mountType === option.value
+										? "border-primary bg-primary/5 shadow-sm"
+										: "border-base-300 bg-base-100/50"
+								}`}
+							>
+								<div className="flex items-start gap-4">
+									<input
+										type="radio"
+										name="mount_type"
+										className="radio radio-primary radio-sm mt-1"
+										checked={mountType === option.value}
+										onChange={() => handleMountTypeChange(option.value)}
+									/>
+									<div className="min-w-0 flex-1">
+										<div
+											className={`font-bold text-sm ${mountType === option.value ? "text-primary" : "text-base-content/80"}`}
+										>
+											{option.label}
+										</div>
+										<div className="mt-1 break-words text-[11px] text-base-content/50 leading-relaxed">
+											{option.description}
+										</div>
 									</div>
 								</div>
-							</div>
-						</label>
-					))}
+							</label>
+						))}
+					</div>
 				</div>
-			</div>
+			)}
 
 			{/* Mount Path */}
 			{mountType !== "none" && (
@@ -754,8 +760,8 @@ function RCloneMountSubSection({ config, onFormDataChange }: RCloneSubSectionPro
 						/>
 						<p className="label min-w-0 max-w-full whitespace-normal break-words text-base-content/70 text-xs">
 							How long the rcd may stay unresponsive before it's killed and restarted. Restarting
-							unmounts the drive out from under every reader, so raise this if your rcd goes
-							briefly slow under load (e.g., 5m).
+							unmounts the drive out from under every reader, so raise this if your rcd goes briefly
+							slow under load (e.g., 5m).
 						</p>
 					</fieldset>
 				</div>

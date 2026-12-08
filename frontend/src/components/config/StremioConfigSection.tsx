@@ -1,5 +1,6 @@
-import { AlertTriangle, RotateCcw, Save, Tv } from "lucide-react";
+import { AlertTriangle, Info, RotateCcw, Save, Tv } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useMediaManagerMode } from "../../hooks/useMediaManagerMode";
 import type {
 	ConfigResponse,
 	ProwlarrConfig,
@@ -208,6 +209,9 @@ export function StremioConfigSection({
 	};
 
 	const scoringConfig = formData.scoring || getDefaultScoringConfig();
+	// Media Manager calls the stream endpoint itself and does its own search,
+	// so AltMount's own addon (search, scoring, display) is not used then.
+	const { simplified } = useMediaManagerMode();
 
 	return (
 		<div className="mx-auto min-w-0 max-w-4xl space-y-6">
@@ -222,8 +226,9 @@ export function StremioConfigSection({
 							Stremio Addon Integration
 						</h2>
 						<p className="text-base-content/60 text-xs">
-							Configure Stremio streaming endpoints, search indexers, TRaSH release scoring, and
-							stream filters.
+							{simplified
+								? "The stream endpoint Media Manager uses to start playback."
+								: "Configure Stremio streaming endpoints, search indexers, TRaSH release scoring, and stream filters."}
 						</p>
 					</div>
 				</div>
@@ -236,33 +241,51 @@ export function StremioConfigSection({
 				downloadKey={config.download_key}
 				onToggleEnabled={(enabled) => updateFormData({ enabled })}
 				isReadOnly={isReadOnly}
+				hideAddonLinks={simplified}
 			/>
 
+			{simplified && (
+				<div className="alert alert-info rounded-2xl text-sm">
+					<Info className="h-5 w-5 shrink-0" />
+					<span>
+						Media Manager turns this endpoint on and uses it to start streams, so leave it on.
+						Search, scoring and stream display belong to AltMount's own Stremio addon, which Media
+						Manager does not use, so they are hidden.
+					</span>
+				</div>
+			)}
+
 			{/* 2. Search Providers & Indexer Dispatch (Prowlarr + Direct Newsnab + User-Agents) */}
-			<IndexersConfigCard config={formData} onChange={updateFormData} isReadOnly={isReadOnly} />
+			{!simplified && (
+				<IndexersConfigCard config={formData} onChange={updateFormData} isReadOnly={isReadOnly} />
+			)}
 
 			{/* 3. Stream Delivery & Playback Pipeline */}
 			<StreamRoutingCard config={formData} onChange={updateFormData} isReadOnly={isReadOnly} />
 
-			{/* 3b. How releases are labelled in Stremio */}
-			<StreamDisplayCard config={formData} onChange={updateFormData} isReadOnly={isReadOnly} />
+			{!simplified && (
+				<>
+					{/* 3b. How releases are labelled in Stremio */}
+					<StreamDisplayCard config={formData} onChange={updateFormData} isReadOnly={isReadOnly} />
 
-			{/* 4. TRaSH Custom Format Scoring & Quality Profiles */}
-			<TrashScoringCard
-				scoringConfig={scoringConfig}
-				onChange={handleScoringChange}
-				isReadOnly={isReadOnly}
-			/>
+					{/* 4. TRaSH Custom Format Scoring & Quality Profiles */}
+					<TrashScoringCard
+						scoringConfig={scoringConfig}
+						onChange={handleScoringChange}
+						isReadOnly={isReadOnly}
+					/>
 
-			{/* 5. Exclude Keywords & Audio Language Matrix */}
-			<FilterExclusionsCard
-				scoringConfig={scoringConfig}
-				onChange={handleScoringChange}
-				isReadOnly={isReadOnly}
-			/>
+					{/* 5. Exclude Keywords & Audio Language Matrix */}
+					<FilterExclusionsCard
+						scoringConfig={scoringConfig}
+						onChange={handleScoringChange}
+						isReadOnly={isReadOnly}
+					/>
 
-			{/* 6. Real-Time Release Scoring Sandbox */}
-			<ReleaseScoreSandbox scoringConfig={scoringConfig} />
+					{/* 6. Real-Time Release Scoring Sandbox */}
+					<ReleaseScoreSandbox scoringConfig={scoringConfig} />
+				</>
+			)}
 
 			{/* Save Error Alert */}
 			{saveError && (

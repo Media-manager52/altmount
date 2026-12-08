@@ -8,6 +8,9 @@
 # runs without a login, and Media Manager connects as its admin.
 auth:
   login_required: false
+# The web interface shows only the settings Media Manager uses; the owner can
+# still choose "Show all settings" there.
+managed_by: media-manager
 # Only Media Manager calls the API, server to server. AltMount refuses to
 # start with credentialed CORS for any origin, so name a local one.
 api:

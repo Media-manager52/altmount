@@ -2,6 +2,7 @@ import cronstrue from "cronstrue";
 import { Download, HardDrive, History, Save, ShieldAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useBatchExportNZB } from "../../hooks/useConfig";
+import { useMediaManagerMode } from "../../hooks/useMediaManagerMode";
 import type { ConfigResponse, MetadataBackupConfig, MetadataConfig } from "../../types/config";
 import {
 	buildCronString,
@@ -26,6 +27,7 @@ export function MetadataConfigSection({
 	isReadOnly = false,
 	isUpdating = false,
 }: MetadataConfigSectionProps) {
+	const { simplified } = useMediaManagerMode();
 	const [formData, setFormData] = useState<MetadataConfig>(config.metadata);
 	const [hasChanges, setHasChanges] = useState(false);
 	const [scheduleState, setScheduleState] = useState<ScheduleState>(() =>
@@ -307,7 +309,8 @@ export function MetadataConfigSection({
 				</div>
 			</div>
 
-			<MetadataMigrationCard />
+			{/* Installs from Media Manager already use the shared NZB store. */}
+			{!simplified && <MetadataMigrationCard />}
 
 			{/* Save Button */}
 			{!isReadOnly && (
