@@ -24,6 +24,7 @@ import (
 	"github.com/kipsilabs/altmount/internal/pool"
 	"github.com/kipsilabs/altmount/internal/progress"
 	"github.com/kipsilabs/altmount/internal/rclone"
+	"github.com/kipsilabs/altmount/internal/stremio"
 	"github.com/kipsilabs/altmount/internal/updater"
 	"github.com/kipsilabs/altmount/internal/version"
 	"golang.org/x/sync/singleflight"
@@ -43,12 +44,24 @@ func DefaultConfig() *Config {
 
 // Server represents the API server
 type Server struct {
-	config            *Config
-	queueRepo         *database.Repository
-	healthRepo        *database.HealthRepository
-	authService       *auth.Service
-	userRepo          *database.UserRepository
-	configManager     ConfigManager
+	config        *Config
+	queueRepo     *database.Repository
+	healthRepo    *database.HealthRepository
+	authService   *auth.Service
+	userRepo      *database.UserRepository
+	configManager ConfigManager
+	peernet       PeernetService
+	// networkLabeler labels library streams healthy on the peer network; nil
+	// (the default) leaves Stremio responses untouched.
+	networkLabeler atomic.Pointer[networkLabelerHolder]
+	// peerPlayback lists and plays Stremio candidates from the peer network; nil
+	// while the feature is off (the stream list is then exactly as before).
+	peerPlayback   atomic.Pointer[peerPlaybackHolder]
+	peerPlayGroup  singleflight.Group
+	peerPlayLimits atomic.Pointer[peerPlayLimiter]
+	// peerBundles marks queue and health items that came from a peer bundle;
+	// nil (the default) means no lookup and both flags false.
+	peerBundles       atomic.Pointer[peerBundleLookupHolder]
 	metadataReader    *metadata.MetadataReader
 	metadataService   *metadata.MetadataService
 	nzbFilesystem     *nzbfilesystem.NzbFilesystem
@@ -79,6 +92,8 @@ type Server struct {
 
 	// stremioPlayGroup coalesces concurrent Stremio plays of the same release (download once).
 	stremioPlayGroup singleflight.Group
+	// nzbGrabs lets repeat /api/nzb/streams requests for an nzb_url reuse its import.
+	nzbGrabs nzbGrabCache
 	// stremioContentGroup closes the check-then-enqueue race for the same release
 	// of the same movie or episode.
 	stremioContentGroup singleflight.Group
@@ -87,6 +102,9 @@ type Server struct {
 	// stremioFailures records releases that failed without leaving a 'failed' queue row,
 	// so they stop being offered in the stream list.
 	stremioFailures *stremioFailureCache
+	// stremioListings serves repeated successful indexer listings from memory
+	// for stremio.search_cache_ttl_seconds.
+	stremioListings *stremio.ListingCache
 }
 
 // NewServer creates a new API server that can optionally register routes on the provided mux (for backwards compatibility)
@@ -115,6 +133,7 @@ func NewServer(
 	server := &Server{
 		config:              config,
 		stremioFailures:     newStremioFailureCache(),
+		stremioListings:     stremio.NewListingCache(),
 		stremioReleaseRefs:  make(map[string]stremioReleaseRef),
 		queueRepo:           queueRepo,
 		healthRepo:          healthRepo,
@@ -197,6 +216,7 @@ func (s *Server) SetupRoutes(app *fiber.App) {
 	stremioGroup.Get("/:key/manifest.json", s.handleStremioManifest)
 	stremioGroup.Get("/:key/stream/:type/:id.json", s.handleStremioAddonStream)
 	stremioGroup.Get("/:key/play", s.handleStremioAddonPlay)
+	stremioGroup.Get("/:key/peer/:release", s.handleStremioPeerPlay)
 
 	api := app.Group(s.config.Prefix)
 
@@ -367,6 +387,8 @@ func (s *Server) SetupRoutes(app *fiber.App) {
 	api.Patch("/config/:section", s.handlePatchConfigSection)
 	api.Post("/config/reload", s.handleReloadConfig)
 	api.Post("/config/validate", s.handleValidateConfig)
+
+	s.registerPeernetRoutes(api)
 
 	// Stremio helper endpoints
 	api.Post("/prowlarr/indexers", s.handleListProwlarrIndexers)
