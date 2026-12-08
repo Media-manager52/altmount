@@ -1,7 +1,7 @@
 # Media Manager build of AltMount
 
-This branch (`media-manager`) is AltMount at upstream commit `2761575`
-(`fix(stremio): reject unrelated releases before cache reuse (#1051)`) plus the
+This branch (`media-manager`) is AltMount at upstream commit `5d331d9`
+(`fix(stremio): match compact season and episode markers (#1097)`) plus the
 fixes below. Media Manager installs the image built from it
 (`ghcr.io/media-manager52/altmount`) and manages its Usenet servers from its
 own settings page.
