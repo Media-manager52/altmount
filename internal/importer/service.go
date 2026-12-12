@@ -860,21 +860,29 @@ func (s *Service) AddToQueue(ctx context.Context, filePath string, relativePath 
 		CreatedAt:       time.Now(),
 	}
 
-	// Insert the DB row first so item.ID is available for the persistent filename
-	// (which uses the queue ID as a uniqueness suffix). If persisting the NZB to
-	// disk fails afterwards, roll back the row so the queue doesn't leak an orphan.
-	if err := s.database.Repository.AddToQueue(ctx, item); err != nil {
-		s.log.ErrorContext(ctx, "Failed to add file to queue", "file", item.NzbPath, "error", err)
-		return nil, err
-	}
-
-	if err := s.ensurePersistentNzb(ctx, item); err != nil {
-		s.log.ErrorContext(ctx, "Failed to ensure persistent NZB during queue addition", "file", filePath, "error", err)
-		if rmErr := s.database.Repository.RemoveFromQueue(ctx, item.ID); rmErr != nil {
-			s.log.WarnContext(ctx, "Failed to roll back queue row after persistence failure",
-				"queue_id", item.ID, "error", rmErr)
+	// A worker can already be polling before NotifyNewItem. Keep the temporary
+	// upload path out of its hands until the move and path update both finish.
+	if err := s.database.Repository.WithStaging(func() error {
+		// Insert the DB row first so item.ID is available for the persistent filename
+		// (which uses the queue ID as a uniqueness suffix). If persisting the NZB to
+		// disk fails afterwards, roll back the row so the queue doesn't leak an orphan.
+		if err := s.database.Repository.AddToQueue(ctx, item); err != nil {
+			s.log.ErrorContext(ctx, "Failed to add file to queue", "file", item.NzbPath, "error", err)
+			return err
 		}
-		return nil, fmt.Errorf("failed to make NZB persistent: %w", err)
+
+		if err := s.ensurePersistentNzb(ctx, item); err != nil {
+			s.log.ErrorContext(ctx, "Failed to ensure persistent NZB during queue addition", "file", filePath, "error", err)
+			if rmErr := s.database.Repository.RemoveFromQueue(ctx, item.ID); rmErr != nil {
+				s.log.WarnContext(ctx, "Failed to roll back queue row after persistence failure",
+					"queue_id", item.ID, "error", rmErr)
+			}
+			return fmt.Errorf("failed to make NZB persistent: %w", err)
+		}
+
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 
 	if duplicate != nil {

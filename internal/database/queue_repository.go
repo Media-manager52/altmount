@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -30,8 +31,9 @@ func inPlaceholders(n int) string {
 
 // QueueRepository handles queue-specific database operations
 type QueueRepository struct {
-	db      DBQuerier
-	dialect dialectHelper
+	stagingMu sync.RWMutex
+	db        DBQuerier
+	dialect   dialectHelper
 }
 
 // NewQueueRepository creates a new queue repository
@@ -193,6 +195,16 @@ func (r *QueueRepository) RestartQueueItemsBulk(ctx context.Context, ids []int64
 		}
 		return nil
 	})
+}
+
+// WithStaging excludes claims while the importer inserts a row, moves its
+// upload and records the final path (or removes the row on failure). The
+// worker and uploader share one repository. No SQL transaction is held over
+// filesystem I/O, and already claimed imports and reads remain independent.
+func (r *QueueRepository) WithStaging(stage func() error) error {
+	r.stagingMu.Lock()
+	defer r.stagingMu.Unlock()
+	return stage()
 }
 
 // AddToQueue adds a new NZB file to the import queue
@@ -504,6 +516,9 @@ func (r *QueueRepository) IsFileInQueue(ctx context.Context, filePath string) (b
 
 // ClaimNextQueueItem atomically claims and returns the next available queue item
 func (r *QueueRepository) ClaimNextQueueItem(ctx context.Context) (*ImportQueueItem, error) {
+	r.stagingMu.RLock()
+	defer r.stagingMu.RUnlock()
+
 	// Use immediate transaction to atomically claim an item
 	var claimedItem *ImportQueueItem
 
