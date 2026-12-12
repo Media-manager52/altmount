@@ -321,3 +321,32 @@ func TestUpdateFileHealthOnError_EnqueuesForwardSlashDir(t *testing.T) {
 		assert.NotEmpty(t, d, "no empty directory may be enqueued")
 	}
 }
+
+// Keeping health checks on must not opt a playback-only installation into
+// moving library metadata for an ARR replacement that will never run.
+func TestUpdateFileHealthOnError_RepairDisabledKeepsMetadata(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks not supported on Windows")
+	}
+	repo, db, ms := setupStreamHealthEnv(t)
+	ctx := context.Background()
+	name := "series/stream.s01e03.mkv"
+	seg := writeStreamMeta(t, ms, name)
+	_, err := db.Exec("INSERT INTO file_health (file_path, library_path, status, scheduled_check_at) VALUES (?, ?, 'healthy', datetime('now'))", name, "/media/library/stream.s01e03.mkv")
+	require.NoError(t, err)
+	enabled, disabled := true, false
+	cfg := config.DefaultConfig()
+	cfg.Health.Enabled = &enabled
+	cfg.Health.Repair.Enabled = &disabled
+	cfg.MountPath = ""
+	mvf := newStreamFailureMVF(ctx, name, repo, ms, seg, cfg)
+	mvf.updateFileHealthOnError(&usenet.DataCorruptionError{UnderlyingErr: errors.New("article not found"), NoRetry: true}, true)
+	fh, err := repo.GetFileHealth(ctx, name)
+	require.NoError(t, err)
+	require.NotNil(t, fh)
+	assert.Equal(t, database.HealthStatusCorrupted, fh.Status)
+	original, err := ms.ReadFileMetadata(name)
+	require.NoError(t, err)
+	assert.NotNil(t, original)
+	assert.False(t, mvf.metadataGone.Load())
+}
