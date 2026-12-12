@@ -2722,7 +2722,7 @@ func (mvf *MetadataVirtualFile) updateFileHealthOnError(dataCorruptionErr *usene
 	errorDetails := details.Marshal()
 
 	// The repair action (repair_triggered status + metadata safety-folder move + Arr
-	// redownload) only runs when the health system is enabled. When it is disabled we
+	// redownload) requires both health checks and automatic repair. Otherwise we
 	// record the corruption for visibility but take no repair action whatsoever.
 	var dbStatus database.HealthStatus
 	scheduleImmediately := false
@@ -2763,7 +2763,7 @@ func (mvf *MetadataVirtualFile) updateFileHealthOnError(dataCorruptionErr *usene
 			mvf.repairCoalescer.EnqueueRefresh(path.Dir(rclonecli.ToVFSPath(mvf.name)))
 		}
 		return
-	} else if healthEnabled && shouldRepair {
+	} else if healthEnabled && cfg.GetRepairEnabled() && shouldRepair {
 		// Mark as repair_triggered with high priority to trigger the replacement immediately.
 		// We skip the re-verification phase because a streaming failure is a definitive indicator of corruption.
 		slog.InfoContext(ctx, "Streaming failure detected, triggering immediate ARR repair", "file", mvf.name)
@@ -2804,13 +2804,13 @@ func (mvf *MetadataVirtualFile) updateFileHealthOnError(dataCorruptionErr *usene
 			}
 		}
 	} else {
-		// Health system disabled or failure count has not reached the threshold:
+		// Health or repair disabled, or failure count below the threshold:
 		// record the corruption for visibility only and skip every repair action.
 		if healthEnabled && !shouldRepair {
 			slog.InfoContext(ctx, "Streaming failure detected but masked (threshold not reached), skipping repair", "file", mvf.name)
 			dbStatus = database.HealthStatusPending // Re-schedule it for verification later
 		} else {
-			slog.InfoContext(ctx, "Streaming failure detected but health system disabled, marking corrupted without triggering repair", "file", mvf.name)
+			slog.InfoContext(ctx, "Streaming failure detected with health checks or automatic repair disabled, marking corrupted without triggering repair", "file", mvf.name)
 			dbStatus = database.HealthStatusCorrupted
 		}
 	}
