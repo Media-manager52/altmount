@@ -122,8 +122,10 @@ func TestWindowIsCappedInBytesOnLargeArticles(t *testing.T) {
 	rg := buildEagerRange(ctx, t, nSegs, segSize)
 	ur := newRampReader(t, ctx, fp, rg, maxPrefetch)
 	ur.Start()
-	if _, err := io.ReadAll(ur); err != nil {
-		t.Fatal(err)
+	// Drain like a player. Retaining a second, growing 160 MiB copy here
+	// measures the test's own allocations rather than the reader window.
+	if n, err := io.Copy(io.Discard, ur); err != nil || n != nSegs*segSize {
+		t.Fatalf("read %d bytes, want %d, error %v", n, nSegs*segSize, err)
 	}
 	want := int32(readAheadBytesCap / segSize)
 	if fp.MaxInFlight() > want {

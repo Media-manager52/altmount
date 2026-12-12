@@ -1027,12 +1027,14 @@ func (p *Parser) fetchAllFirstSegments(ctx context.Context, files []nzbparser.Nz
 	}
 
 	for _, data := range cache {
-		if data == nil || data.File == nil || data.MissingFirstSegment {
+		// A deliberate skip or a header recovered from a later article has
+		// no first-part bytes by design. Missing IDs remain tracked above.
+		if data == nil || data.File == nil || data.MissingFirstSegment || data.SkippedFirstSegment || data.FirstArticleMissingID != "" {
 			continue
 		}
 
 		if len(data.RawBytes) == 0 {
-			p.log.WarnContext(context.Background(), "First segment has no data",
+			p.log.WarnContext(ctx, "First segment has no data",
 				"file", data.File.Subject)
 		}
 	}
@@ -1086,14 +1088,24 @@ func (p *Parser) WarmFirstSegments(ctx context.Context, files []nzbparser.NzbFil
 		storeOnly = append(storeOnly, files[primary].Segments[0].ID)
 	}
 	storeOnly = append(storeOnly, p.sevenZipTailToWarm(files)...)
-	if len(storeOnly) > 0 {
+	if len(storeOnly) > 0 && ctx.Err() == nil {
+		// Read the NZB before returning ownership of its files to the importer.
+		at := warmReleaseDate(files)
 		bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeOnlyWarmTimeout)
 		go func() {
 			defer cancel()
+			store := p.resolvedStore()
+			if store == nil {
+				return
+			}
 			fill := concpool.New().WithMaxGoroutines(maxFetch).WithContext(bg)
-			at := warmReleaseDate(files)
 			for _, id := range storeOnly {
 				fill.Go(func(ctx context.Context) error {
+					// Only speculative playback reads can use the decoded
+					// bytes alone. Parsing still needs the yEnc headers.
+					if data, ok := store.Get(id); ok && len(data) > 0 {
+						return nil
+					}
 					_, _ = p.fetchBodyWithRetry(ctx, cp, id, at)
 					return nil
 				})
