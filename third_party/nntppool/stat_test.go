@@ -140,10 +140,8 @@ func TestStatReportsSuccessfulProviderAfterFallback(t *testing.T) {
 			Connections: 1,
 		},
 		{
-			Host: "backup.example:119",
-			Factory: makeStatByIDFactory(t, nil, nil, map[string]string{
-				"x@h": "223 1 <x@h> exists",
-			}),
+			Host:        "backup.example:119",
+			Factory:     (&truthServer{stat: "223 1 <x@h> exists", body: articleBody}).factory(),
 			Connections: 1,
 			Backup:      true,
 		},

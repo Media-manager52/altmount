@@ -90,3 +90,16 @@ func TestExpectedPartReportsNotFoundWithoutDeliveringWrongBytes(t *testing.T) {
 		t.Fatalf("wrong post reached the caller: %d bytes, meta=%v", streamed.Len(), metaCalled)
 	}
 }
+
+// A refused article must leave the destination to the genuine one. Growing the
+// buffer for it claimed the reply, and the late genuine answer was thrown away.
+func TestExpectedPartRefusalDoesNotClaimTheReply(t *testing.T) {
+	claimed := false
+	r := NNTPResponse{expectedPart: 1, wrongPart: true}
+	r.YEnc.PartSize = 64
+	ref := &writerRef{w: &bytes.Buffer{}, claim: func() bool { claimed = true; return true }}
+	r.presizeOutput(ref)
+	if claimed {
+		t.Fatal("a refused article claimed the reply")
+	}
+}
