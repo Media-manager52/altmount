@@ -300,3 +300,5 @@ require (
 	sigs.k8s.io/yaml v1.3.0 // indirect
 )
 replace github.com/javi11/nntppool/v5 => ./third_party/nntppool
+
+replace github.com/javi11/rardecode/v2 => ./third_party/rardecode

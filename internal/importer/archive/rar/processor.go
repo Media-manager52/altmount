@@ -2,6 +2,7 @@ package rar
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -201,6 +202,16 @@ func (rh *rarProcessor) AnalyzeRarContentFromNzb(ctx context.Context, rarFiles [
 
 	// Create iterator for memory-efficient archive traversal
 	aggregatedFiles, err := rardecode.ListArchiveInfo(mainRarFile, opts...)
+	reordered := isReordered(normalizedFiles)
+	if stderrors.Is(err, rardecode.ErrBadVolumeNumber) {
+		if ordered, ok := rh.orderByOwnNumber(ctx, normalizedFiles, segStore); ok {
+			rh.log.InfoContext(ctx, "RAR volume names disagree with their headers; using the numbers in the headers",
+				"main_file", mainRarFile, "volumes", len(ordered))
+			normalizedFiles, mainRarFile, reordered = ordered, ordered[0].Filename, true
+			opts[0] = rardecode.FileSystem(filesystem.NewUsenetFileSystem(ctx, rh.poolManager, normalizedFiles, headerAnalysisPrefetch, progressTracker, readTimeout, segStore))
+			aggregatedFiles, err = rardecode.ListArchiveInfo(mainRarFile, opts...)
+		}
+	}
 	if err != nil {
 		// Check if error indicates incomplete RAR archive with missing volume segments
 		return nil, errors.NewNonRetryableError(fmt.Sprintf("failed to iterate RAR archive %q", mainRarFile), err)
@@ -223,6 +234,11 @@ func (rh *rarProcessor) AnalyzeRarContentFromNzb(ctx context.Context, rarFiles [
 	// segments backing it — which only surfaces as an unplayable file at read time.
 	// Compare the file payload rardecode followed against the total bytes present in
 	// the supplied volumes and fail loudly here instead.
+	if reordered {
+		if err := checkReorderedIsWhole(aggregatedFiles); err != nil {
+			return nil, err
+		}
+	}
 	if err := checkVolumeCoverage(ctx, rh.log, aggregatedFiles, normalizedFiles, mainRarFile); err != nil {
 		return nil, err
 	}
@@ -321,6 +337,22 @@ func checkVolumeCoverage(ctx context.Context, log *slog.Logger, aggregatedFiles 
 // bar a negligible tolerance.
 const contentCoverageMinPercent = 99
 
+func coveredBytes(c Content) int64 {
+	var covered int64
+	if len(c.NestedSources) > 0 {
+		// Nested (encrypted-outer) files read through inner offsets; their coverage
+		// is the sum of each source's contribution, validated in detail elsewhere.
+		for _, ns := range c.NestedSources {
+			covered += ns.InnerLength
+		}
+		return covered
+	}
+	for _, seg := range c.Segments {
+		covered += seg.EndOffset - seg.StartOffset + 1
+	}
+	return covered
+}
+
 // checkAnalyzedContentCoverage fails loudly when an analyzed file's declared size is not
 // actually backed by segments. This is the signature of a set whose volumes were dropped
 // or never regrouped (e.g. a per-volume-obfuscated set that stayed shattered): rardecode
@@ -336,19 +368,7 @@ func checkAnalyzedContentCoverage(ctx context.Context, log *slog.Logger, content
 			continue
 		}
 
-		var covered int64
-		if len(c.NestedSources) > 0 {
-			// Nested (encrypted-outer) files read through inner offsets; their coverage
-			// is the sum of each source's contribution, validated in detail elsewhere.
-			for _, ns := range c.NestedSources {
-				covered += ns.InnerLength
-			}
-		} else {
-			for _, seg := range c.Segments {
-				covered += seg.EndOffset - seg.StartOffset + 1
-			}
-		}
-
+		covered := coveredBytes(c)
 		if covered*100 >= c.Size*contentCoverageMinPercent {
 			continue
 		}
@@ -377,6 +397,9 @@ func isStreamableOrMediaFile(filename string) bool {
 	}
 	return false
 }
+
+// errCompressedExtrasOnly marks an archive with compressed files and no media at all.
+var errCompressedExtrasOnly = stderrors.New("archive holds only compressed extras")
 
 // checkForCompressedFiles validates that media files in the archive are not compressed.
 // Compressed media files cannot be streamed directly; non-media sidecars (such as .nfo or .txt)
@@ -407,7 +430,7 @@ func (rh *rarProcessor) checkForCompressedFiles(aggregatedFiles []rardecode.Arch
 			if file.Compressed {
 				return errors.NewNonRetryableError(
 					fmt.Sprintf("compressed files are not supported: %s", file.Name),
-					nil,
+					errCompressedExtrasOnly,
 				)
 			}
 		}
@@ -777,6 +800,12 @@ func (rh *rarProcessor) detectAndProcessNestedRars(ctx context.Context, outerCon
 		})
 
 		innerFiles, err := rh.processNestedRarContent(ctx, innerRarContents)
+		if stderrors.Is(err, errCompressedExtrasOnly) && slices.ContainsFunc(nonRarContents, func(c Content) bool {
+			return !c.IsDirectory && fileinfo.IsVideoFile(c.Filename)
+		}) {
+			rh.log.WarnContext(ctx, "Leaving out an inner archive with only compressed extras", "archive", base)
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("failed to process nested RAR %q: %w", base, err)
 		}
@@ -883,6 +912,18 @@ func (rh *rarProcessor) processNestedRarContent(ctx context.Context, innerRarCon
 	var result []Content
 	for _, af := range aggregatedFiles {
 		normalizedName := strings.ReplaceAll(af.Name, "\\", "/")
+
+		// Media is stored here (checkForCompressedFiles); a compressed extra has
+		// no bytes that could be served and must not cost the release its video.
+		if af.Compressed {
+			rh.log.WarnContext(ctx, "Leaving out a compressed extra from the inner archive", "file", af.Name)
+			continue
+		}
+
+		// Nothing here decrypts the inner layer, so its bytes would be noise.
+		if af.AnyEncrypted {
+			return nil, errors.NewNonRetryableError(fmt.Sprintf("the inner archive is encrypted: %s", af.Name), nil)
+		}
 
 		if outerEncrypted {
 			content, err := rh.mapNestedFileEncrypted(ctx, af, normalizedName, innerVolumeIndex)

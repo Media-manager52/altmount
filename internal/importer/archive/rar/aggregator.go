@@ -152,26 +152,44 @@ func ProcessArchive(ctx context.Context, opts ProcessArchiveOptions) error {
 	}
 	groupResults := make([]groupResult, len(archiveGroups))
 	var wg sync.WaitGroup
+	var orderMu sync.Mutex // one doubtful set at a time; most are given up after one article
 	for i, group := range archiveGroups {
 		// Skip groups with a detectable leading/interior volume gap before paying
-		// for network analysis: a missing volume can't be repaired at import time,
-		// so the set is doomed. groupHasVolumeGap is conservative (no false
+		// for the full analysis: a missing volume can't be repaired at import time,
+		// so the set is doomed, unless the volumes themselves say none is missing. groupHasVolumeGap is conservative (no false
 		// positives on healthy sets), and a missing trailing volume still falls
 		// through to analysis + segment-integrity validation.
-		if groupHasVolumeGap(group) {
-			slog.WarnContext(ctx, "Skipping RAR archive group with missing volume(s)",
-				"first_file", group[0].Filename, "parts", len(group))
-			groupResults[i] = groupResult{firstName: group[0].Filename, skipped: true}
-			continue
-		}
 		wg.Add(1)
 		go func(idx int, g []parser.ParsedFile) {
 			defer wg.Done()
+			if groupHasVolumeGap(g) {
+				orderer, ok := rarProcessor.(interface {
+					OrderByOwnNumber(context.Context, []parser.ParsedFile) ([]parser.ParsedFile, bool)
+				})
+				var ordered []parser.ParsedFile
+				if ok {
+					orderMu.Lock()
+					ordered, ok = orderer.OrderByOwnNumber(ctx, g)
+					orderMu.Unlock()
+				}
+				if !ok {
+					slog.WarnContext(ctx, "Skipping RAR archive group with missing volume(s)",
+						"first_file", g[0].Filename, "parts", len(g))
+					groupResults[idx] = groupResult{firstName: g[0].Filename, skipped: true}
+					return
+				}
+				slog.InfoContext(ctx, "RAR volumes are numbered at random; using the numbers in their headers", "parts", len(g))
+				g = ordered
+			}
 			groupContents, err := rarProcessor.AnalyzeRarContentFromNzb(ctx, g, password, archiveProgressTracker)
 			groupResults[idx] = groupResult{contents: groupContents, err: err, firstName: g[0].Filename}
 		}(i, group)
 	}
 	wg.Wait()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	// Isolate per-group analysis failures: a single doomed set (missing/unreadable
 	// volume) must not discard the completed analyses of healthy sibling sets. Only
