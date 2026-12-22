@@ -3861,6 +3861,10 @@ func (c *Client) doSendWithRetry(ctx context.Context, r SendReq, respCh chan Res
 		}
 	}
 
+	if statID != nil {
+		start = c.openWithTrusted(candidates[:choosable], start)
+	}
+
 	// Escalation: pass 0 runs every provider at its base attempt window (a
 	// quiet provider costs one window before failover, exactly as before).
 	// Only when the WHOLE pass produced nothing but expired-awaiting-response

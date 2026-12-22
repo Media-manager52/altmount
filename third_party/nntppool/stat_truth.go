@@ -149,6 +149,22 @@ func (c *Client) statProven(ctx context.Context, g *providerGroup, id, payload [
 	return c.fetchProof(ctx, g, id, ln, true)
 }
 
+// openWithTrusted returns the main a STAT should open with: the one dispatch
+// picked, or the next that was not caught in a false hit. A doubted hit costs a
+// second lookup and perhaps a body, for every article of a sweep; asking an
+// honest main first costs nothing, and the doubted one is still asked when that
+// one denies the article.
+func (c *Client) openWithTrusted(mains []*providerGroup, start int) int {
+	now := time.Now()
+	for i := range mains {
+		at := (start + i) % len(mains)
+		if g := mains[at]; !g.hits.suspect(now) && !g.isQuotaExceeded() {
+			return at
+		}
+	}
+	return start
+}
+
 // fetchProof asks g for an article's body and answers as a STAT would: 223 when
 // the body came, the provider's own miss when it did not. claimed says that g
 // had answered 223, so that the outcome counts for or against its word.

@@ -9,6 +9,7 @@ Upstream: github.com/javi11/nntppool/v5 v5.0.2 (without `cmd/`), unmodified exce
     Some answer 223 to STAT for articles they cannot deliver.
   - A main's hit in a sweep that expects misses is believed when a main with another storage says the
     same or when the body comes. A main caught in a false hit is doubted in ordinary checks too for 24 hours.
+    Ordinary checks open with a main that was not caught.
   - After the first miss the remaining mains are asked about a STAT at once.
   - `WithSpreadStats` for sweeps that expect misses: all mains at once, one lookup per connection. A connection with
     such a lookup in flight takes nothing else, so playback does not queue behind it.

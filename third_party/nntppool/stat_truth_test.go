@@ -492,6 +492,34 @@ func TestSuspectMainAskedFirstNeedsASecondOpinion(t *testing.T) {
 	}
 }
 
+// A sweep over a whole release must not pay for a second lookup per article
+// because one of the mains was caught once.
+func TestStatOpensWithAMainThatWasNotCaught(t *testing.T) {
+	liar := &truthServer{stat: exists, body: missing}
+	honest := &truthServer{stat: exists, body: articleBody}
+	c := truthPool(t,
+		Provider{Host: "liar:1", Factory: liar.factory()},
+		Provider{Host: "honest:1", Factory: honest.factory()})
+	mains := *c.mainGroups.Load()
+	mains[0].hits.noteFalse(time.Now())
+	for range 5 {
+		if res, err := c.Exists(context.Background(), Req{MessageID: "x@h"}); err != nil || res.Provider != "honest:1" {
+			t.Fatalf("res = %+v err = %v, want a hit at the honest main", res, err)
+		}
+	}
+	if n := liar.count(""); n != 0 {
+		t.Fatalf("the caught main was asked %d times, want none", n)
+	}
+	// With every main caught, dispatch keeps its own order.
+	mains[1].hits.noteFalse(time.Now())
+	if _, err := c.Exists(context.Background(), Req{MessageID: "x@h"}); err != nil {
+		t.Fatalf("two caught mains that agree: err = %v, want a hit", err)
+	}
+	if liar.count("STAT") != 1 || liar.count("BODY")+honest.count("BODY") != 0 {
+		t.Fatal("want one STAT at the first main and no bodies")
+	}
+}
+
 // Where the mains agree a sweep must cost no bodies and no waiting.
 func TestSpreadStatBelievesTwoMainsThatAgree(t *testing.T) {
 	a := &truthServer{stat: exists, body: articleBody}
