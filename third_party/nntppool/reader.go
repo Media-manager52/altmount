@@ -386,7 +386,7 @@ func (r *NNTPResponse) processYencHeader(line []byte) {
 		if begin, err = extractInt(line, []byte(" begin=")); err == nil {
 			r.YEnc.PartBegin = begin - 1
 		}
-		if end, err := extractInt(line, []byte(" end=")); err == nil && end > begin {
+		if end, err := extractInt(line, []byte(" end=")); err == nil && end >= begin {
 			r.YEnc.PartSize = end - r.YEnc.PartBegin
 		}
 		r.checkExpectedPart()

@@ -76,10 +76,14 @@ func TestOnlyCompanionsLeft(t *testing.T) {
 		{"a film called sample left", []nzbparser.NzbFile{film, bigSample}, broken(0), false},
 		{"a volume of a film called proof left", []nzbparser.NzbFile{film, volume}, broken(0), false},
 		{"an embedded nzb left", []nzbparser.NzbFile{film, embedded}, broken(0), false},
+		{"a film named as an .nfo left", []nzbparser.NzbFile{film, companionFile("other.mkv.nfo", 2<<30, "l")}, broken(0), false},
 		{"only the .nfo gone", []nzbparser.NzbFile{film, nfo}, broken(1), false},
 		{"nothing but companions, one gone", []nzbparser.NzbFile{nfo, subs}, broken(0), false},
 	} {
-		if got := onlyCompanionsLeft(tc.files, tc.broken); got != tc.want {
+		if onlyCompanionsLeft([]nzbparser.NzbFile{film, sample}, broken(0), false) {
+			t.Fatal("a sample the user asked to keep was dismissed")
+		}
+		if got := onlyCompanionsLeft(tc.files, tc.broken, true); got != tc.want {
 			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
 		}
 	}

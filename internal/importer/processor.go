@@ -522,14 +522,19 @@ func companionExt(filename string) string {
 // isCompanionFile reports whether a file merely accompanies a release:
 // descriptions, checksums, pictures, subtitles, samples. An embedded NZB may be
 // the release itself, and a volume of "Proof (2005)" is no proof.
-func isCompanionFile(f nzbparser.NzbFile) bool {
+// Nor is anything large, whatever its name. With filterSamples off a sample is
+// something the user wants.
+func isCompanionFile(f nzbparser.NzbFile, filterSamples bool) bool {
+	if f.Bytes > 200<<20 {
+		return false
+	}
 	if fileinfo.IsVideoFile(f.Filename) {
-		return utils.IsSampleOrProof(f.Filename, int64(f.Bytes))
+		return filterSamples && utils.IsSampleOrProof(f.Filename, int64(f.Bytes))
 	}
 	switch companionExt(f.Filename) {
 	case ".nzb":
 		return false
-	case ".srt", ".sub", ".idx", ".sup", ".ass", ".ssa", ".vtt":
+	case ".url", ".diz", ".srt", ".sub", ".idx", ".sup", ".ass", ".ssa", ".vtt":
 		return true
 	}
 	return isSidecarFile(f.Filename)
@@ -538,10 +543,10 @@ func isCompanionFile(f nzbparser.NzbFile) bool {
 // onlyCompanionsLeft reports whether the broken files are all a release is
 // about, and the ones that survive merely accompany it. Importing those would
 // report a finished release with nothing in it to play.
-func onlyCompanionsLeft(files []nzbparser.NzbFile, broken map[int]struct{}) bool {
+func onlyCompanionsLeft(files []nzbparser.NzbFile, broken map[int]struct{}, filterSamples bool) bool {
 	lost := false
 	for i, f := range files {
-		if len(f.Segments) == 0 || filesystem.IsPar2File(f.Filename) || isCompanionFile(f) {
+		if len(f.Segments) == 0 || filesystem.IsPar2File(f.Filename) || isCompanionFile(f, filterSamples) {
 			continue
 		}
 		if _, gone := broken[i]; !gone {
@@ -941,7 +946,7 @@ func (proc *Processor) preParseFastFail(ctx context.Context, n *nzbparser.Nzb, c
 	// this equality is logical-unit accurate: it holds only when every RAR set and
 	// every standalone regular file is broken — nothing healthy remains to import.
 	// The same goes for a release that kept nothing but its .nfo.
-	if bailOut || onlyCompanionsLeft(n.Files, brokenIdx) {
+	if bailOut || onlyCompanionsLeft(n.Files, brokenIdx, cfg.Import.FilterSampleFiles == nil || *cfg.Import.FilterSampleFiles) {
 		return nil, nil, nil, multifile.ErrNoFilesProcessed
 	}
 

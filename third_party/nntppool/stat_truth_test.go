@@ -552,6 +552,15 @@ func TestSecondOpinionMustComeFromAnotherStorage(t *testing.T) {
 		t.Fatalf("err = %v, want ErrArticleNotFound", err)
 	}
 
+	// One server on two ports is one storage as well.
+	c = truthPool(t,
+		Provider{Host: "a:119", Factory: stale()},
+		Provider{Host: "a:563", Factory: stale()},
+		Provider{Host: "c:1", Factory: honest.factory()})
+	if _, err := c.Exists(WithSpreadStats(context.Background()), Req{MessageID: "x@h"}); !errors.Is(err, ErrArticleNotFound) {
+		t.Fatalf("two ports: err = %v, want ErrArticleNotFound", err)
+	}
+
 	only := &truthServer{stat: exists, body: articleBody}
 	c = truthPool(t,
 		Provider{Host: "a:1", StorageGroup: "one", Factory: only.factory()},

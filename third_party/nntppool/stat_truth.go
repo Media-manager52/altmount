@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -114,9 +115,15 @@ func statMessageID(payload []byte) []byte {
 }
 
 // independent reports whether two providers answer from different storages, as
-// far as their configuration tells.
+// far as their configuration tells. One server on two ports is one storage.
 func independent(a, b *providerGroup) bool {
-	return a != b && (a.skipID == "" || a.skipID != b.skipID)
+	storage := func(g *providerGroup) string {
+		if host, _, err := net.SplitHostPort(g.skipID); err == nil {
+			return host
+		}
+		return g.skipID
+	}
+	return a != b && (a.skipID == "" || storage(a) != storage(b))
 }
 
 func isMiss(code int) bool { return code == 430 || code == 423 }
