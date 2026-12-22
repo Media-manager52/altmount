@@ -7,7 +7,10 @@ Upstream: github.com/javi11/nntppool/v5 v5.0.2 (without `cmd/`), unmodified exce
 - `stat_truth.go` (new) and its call sites in `nntp.go`, `late_reply.go`:
   - A backup's "article exists" is proven by fetching the body until the backup has earned trust.
     Some answer 223 to STAT for articles they cannot deliver.
+  - A main's hit in a sweep that expects misses is believed when a main with another storage says the
+    same or when the body comes. A main caught in a false hit is doubted in ordinary checks too for 24 hours.
   - After the first miss the remaining mains are asked about a STAT at once.
-  - `WithSpreadStats` for sweeps that expect misses: all mains at once, one lookup per connection.
+  - `WithSpreadStats` for sweeps that expect misses: all mains at once, one lookup per connection. A connection with
+    such a lookup in flight takes nothing else, so playback does not queue behind it.
   - A provider that has been silent for long no longer keeps misses unconfirmed.
 - `stat_test.go`: the backup in the fallback test must be able to deliver.

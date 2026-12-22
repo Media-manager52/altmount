@@ -22,7 +22,7 @@ const reorderedBase = "reordered_volume_set"
 var errNoOwnNumber = errors.New("volume does not state its number")
 
 // volumeHeadSize is enough for a volume's first headers, the encrypted ones included.
-const volumeHeadSize = 512
+const volumeHeadSize = 4096
 
 // orderByOwnNumber names the volumes after the number each one states in its
 // own header. Posters do mislabel volumes ("part02" holding volume 3) or number

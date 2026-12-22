@@ -54,6 +54,8 @@ func TestVolumeNumber(t *testing.T) {
 		{"encrypted later", encrypted(main(arc5MultiVol|arc5VolNum, 56)), password, 56, true},
 		{"encrypted, wrong password", encrypted(main(arc5MultiVol|arc5VolNum, 56)), "no", 0, false},
 		{"encrypted, no password", encrypted(main(arc5MultiVol|arc5VolNum, 56)), "", 0, false},
+		{"negative extra size", block50(1, 1, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01), "", 0, false},
+		{"negative extra record size", block50(1, 1, 11, 0, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01, 0), "", 0, false},
 		{"cut short", main(arc5MultiVol)[:6], "", 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
