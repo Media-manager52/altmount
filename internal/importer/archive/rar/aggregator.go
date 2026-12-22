@@ -164,13 +164,13 @@ func ProcessArchive(ctx context.Context, opts ProcessArchiveOptions) error {
 			defer wg.Done()
 			if groupHasVolumeGap(g) {
 				orderer, ok := rarProcessor.(interface {
-					OrderByOwnNumber(context.Context, []parser.ParsedFile) ([]parser.ParsedFile, error)
+					OrderByOwnNumber(context.Context, []parser.ParsedFile, string) ([]parser.ParsedFile, error)
 				})
 				var ordered []parser.ParsedFile
 				if ok {
 					orderMu.Lock()
 					var err error
-					ordered, err = orderer.OrderByOwnNumber(ctx, g)
+					ordered, err = orderer.OrderByOwnNumber(ctx, g, password)
 					orderMu.Unlock()
 					if err != nil {
 						groupResults[idx] = groupResult{firstName: g[0].Filename, err: err}

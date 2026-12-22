@@ -15,7 +15,7 @@ import (
 
 func volumeHead(number int) []byte {
 	b := archivetest.RAR5Volume(number, archivetest.File{Name: "m.mkv", Data: make([]byte, 200), SplitBefore: number > 0, SplitAfter: true, UnpackedSize: 1 << 20}).Data
-	return b[:64]
+	return b[:min(len(b), volumeHeadSize)]
 }
 
 func TestOrderByHeader(t *testing.T) {
@@ -43,7 +43,7 @@ func TestOrderByHeader(t *testing.T) {
 				files = append(files, parser.ParsedFile{Filename: name, Size: int64(n)})
 			}
 			var reads atomic.Int64
-			got, err := orderByHeader(context.Background(), files, 3, func(_ context.Context, f parser.ParsedFile) ([]byte, error) {
+			got, err := orderByHeader(context.Background(), files, "", 3, func(_ context.Context, f parser.ParsedFile) ([]byte, error) {
 				reads.Add(1)
 				switch n := byName[f.Filename]; n {
 				case -1:
