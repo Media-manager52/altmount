@@ -506,11 +506,74 @@ func isSingleSet(ff []validation.FastFailFile) bool {
 }
 
 func isSidecarFile(filename string) bool {
-	switch strings.ToLower(filepath.Ext(filename)) {
+	switch companionExt(filename) {
 	case ".nfo", ".sfv", ".txt", ".srr", ".jpg", ".jpeg", ".png", ".nzb", ".md5":
 		return true
 	}
 	return false
+}
+
+// companionExt is the file's extension without the bracket a bracketed subject
+// leaves on it: "[newz[NZB].nfo]".
+func companionExt(filename string) string {
+	return strings.TrimRight(strings.ToLower(filepath.Ext(filename)), "])\" ")
+}
+
+// isCompanionFile reports whether a file merely accompanies a release:
+// descriptions, checksums, pictures, subtitles, samples. An embedded NZB may be
+// the release itself, and a volume of "Proof (2005)" is no proof.
+// Nor is anything large, whatever its name. With filterSamples off a sample is
+// something the user wants.
+func isCompanionFile(f nzbparser.NzbFile, filterSamples bool) bool {
+	if f.Bytes > 200<<20 {
+		return false
+	}
+	if fileinfo.IsVideoFile(f.Filename) {
+		return filterSamples && utils.IsSampleOrProof(f.Filename, int64(f.Bytes))
+	}
+	switch companionExt(f.Filename) {
+	case ".nzb":
+		return false
+	case ".url", ".diz", ".srt", ".sub", ".idx", ".sup", ".ass", ".ssa", ".vtt":
+		return true
+	}
+	return isSidecarFile(f.Filename)
+}
+
+// onlyCompanionsLeft reports whether the broken files are all a release is
+// about, and the ones that survive merely accompany it. Importing those would
+// report a finished release with nothing in it to play.
+func onlyCompanionsLeft(files []nzbparser.NzbFile, broken map[int]struct{}, filterSamples bool) bool {
+	lost := false
+	for i, f := range files {
+		if len(f.Segments) == 0 || filesystem.IsPar2File(f.Filename) || isCompanionFile(f, filterSamples) {
+			continue
+		}
+		if _, gone := broken[i]; !gone {
+			return false
+		}
+		lost = true
+	}
+	return lost
+}
+
+// onlyDescriptions reports whether an import wrote nothing but files that
+// describe a release, as happens when .nfo is an allowed extension and the
+// NZB lists no more than that and a sample.
+func onlyDescriptions(writtenPaths []string) bool {
+	found := false
+	for _, p := range writtenPaths {
+		if strings.HasPrefix(p, "DIR:") {
+			continue
+		}
+		switch companionExt(p) {
+		case ".nfo", ".sfv", ".srr", ".md5":
+			found = true
+		default:
+			return false
+		}
+	}
+	return found
 }
 
 // preParseFastFail runs a per-file Stat-based reachability check against the raw NZB
@@ -518,7 +581,8 @@ func isSidecarFile(filename string) bool {
 // included regardless), so their segments are omitted from the sweep to avoid wasted
 // round-trips. Returns (brokenFileIndexes, knownMissingSegmentIDs, error).
 // Both maps are nil when no pool is available.
-// Returns ErrNoFilesProcessed (wrapped) when all eligible regular files are broken.
+// Returns ErrNoFilesProcessed (wrapped) when all eligible regular files are broken,
+// or all but those that merely accompany them.
 // preParseFastFail returns the broken file indexes, the confirmed-missing
 // segment IDs, and degraded files (NZB filename -> first missing segment ID)
 // that import anyway under the tolerant damage policy.
@@ -881,7 +945,8 @@ func (proc *Processor) preParseFastFail(ctx context.Context, n *nzbparser.Nzb, c
 	// With set-level propagation, a broken set has all its parts in brokenIdx, so
 	// this equality is logical-unit accurate: it holds only when every RAR set and
 	// every standalone regular file is broken — nothing healthy remains to import.
-	if bailOut {
+	// The same goes for a release that kept nothing but its .nfo.
+	if bailOut || onlyCompanionsLeft(n.Files, brokenIdx, cfg.Import.FilterSampleFiles == nil || *cfg.Import.FilterSampleFiles) {
 		return nil, nil, nil, multifile.ErrNoFilesProcessed
 	}
 
@@ -1452,6 +1517,9 @@ func (proc *Processor) ProcessNzbFile(ctx context.Context, filePath, relativePat
 		return "", writtenPaths, NewNonRetryableError(fmt.Sprintf("unknown file type: %s", parsed.Type), nil)
 	}
 	writtenPaths = append(writtenPaths, dispatchPaths...)
+	if err == nil && onlyDescriptions(writtenPaths) {
+		err = NewNonRetryableError("release holds nothing but its description", multifile.ErrNoFilesProcessed)
+	}
 
 	// Update progress: complete
 	if err == nil {

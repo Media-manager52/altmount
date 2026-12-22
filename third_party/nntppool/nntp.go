@@ -231,6 +231,9 @@ type Request struct {
 	// pending drain) releases exactly what was counted.
 	heldBg bool
 
+	// heldSpread is the same for spreadPending.
+	heldSpread bool
+
 	// providerName identifies the provider group selected for this attempt.
 	providerName string
 }
@@ -323,6 +326,7 @@ type NNTPConnection struct {
 	hotReqCh      <-chan *Request // unbuffered; set by runConnSlot before Run()
 	hotPrioCh     <-chan *Request // unbuffered; set by runConnSlot before Run()
 	hotIdleBodyCh <-chan *Request // unbuffered; read ONLY while this connection has no body in flight
+	spreadCh      <-chan *Request // unbuffered; read ONLY while nothing is outstanding here (see spreadLane)
 	bgCh          <-chan *Request // background lane; read only when priority and normal are empty (see bgLane)
 	pending       chan *Request
 
@@ -333,6 +337,11 @@ type NNTPConnection struct {
 	// missing article on some providers). Written by the writer, released by
 	// the reader.
 	bgPending atomic.Int32
+
+	// spreadPending counts spread STATs in flight. Such a lookup is slow, so
+	// while there is one nothing else is read: a playback body would wait
+	// behind it with cold connections to spare.
+	spreadPending atomic.Int32
 
 	// wake is poked by the reader whenever a reply completes, so a writer
 	// parked with lanes disarmed (pipeline busy, or dedicated to background)
@@ -575,6 +584,9 @@ func isCheapCommand(payload []byte) bool {
 // got reports whether any channel was ready; ok is false when the channel that
 // fired was closed.
 func (c *NNTPConnection) tryNextRequest() (req *Request, ok, got bool) {
+	if c.spreadPending.Load() > 0 {
+		return nil, false, false
+	}
 	if c.bgPending.Load() > 0 {
 		select {
 		case req, ok = <-c.bgLane():
@@ -610,11 +622,27 @@ func (c *NNTPConnection) tryNextRequest() (req *Request, ok, got bool) {
 	default:
 	}
 	select {
+	case req, ok = <-c.spreadLane():
+		return req, ok, true
+	default:
+	}
+	select {
 	case req, ok = <-c.bgLane():
 		return req, ok, true
 	default:
 	}
 	return nil, false, false
+}
+
+// spreadLane returns the lane of STATs that must not share a connection (see
+// WithSpreadStats), or nil while a reply is still owed here: behind it, or
+// behind each other up to the provider's Inflight, they would be answered one
+// after the other.
+func (c *NNTPConnection) spreadLane() <-chan *Request {
+	if c.bgPending.Load() > 0 || !c.pipelineIdle() {
+		return nil
+	}
+	return c.spreadCh
 }
 
 // bgLane returns the background lane this connection may read from, or nil
@@ -638,9 +666,10 @@ func (c *NNTPConnection) pipelineIdle() bool {
 }
 
 // foregroundLanes returns the lanes a connection may read besides background:
-// all of them normally, none while it is dedicated to background work.
+// all of them normally, none while it is dedicated to background work or to a
+// spread STAT.
 func (c *NNTPConnection) foregroundLanes() (idleBody, hotPrio, hotReq, coldPrio, req <-chan *Request) {
-	if c.bgPending.Load() > 0 {
+	if c.bgPending.Load() > 0 || c.spreadPending.Load() > 0 {
 		return nil, nil, nil, nil, nil
 	}
 	hotPrio, coldPrio = c.prioLanes()
@@ -663,6 +692,10 @@ func (c *NNTPConnection) noteDispatched(req *Request) {
 		req.heldBg = true
 		return
 	}
+	if req.spread {
+		c.spreadPending.Add(1)
+		req.heldSpread = true
+	}
 	c.stats.lastForeground.Store(time.Now().UnixNano())
 }
 
@@ -678,9 +711,12 @@ func (c *NNTPConnection) pokeWriter() {
 	}
 }
 
-// releaseBackground undoes noteDispatched's count for a background request,
-// exactly once.
-func (c *NNTPConnection) releaseBackground(req *Request) {
+// releaseDispatched undoes noteDispatched's counts for a request, exactly once.
+func (c *NNTPConnection) releaseDispatched(req *Request) {
+	if req.heldSpread {
+		req.heldSpread = false
+		c.spreadPending.Add(-1)
+	}
 	if req.heldBg && c.stats != nil {
 		req.heldBg = false
 		c.stats.bgInflight.Add(-1)
@@ -864,7 +900,7 @@ func (c *NNTPConnection) drainPending() {
 				continue
 			}
 			failRequest(req.RespCh, connErr)
-			c.releaseBackground(req)
+			c.releaseDispatched(req)
 			// Best-effort inflight release (not strictly needed once we're shutting down).
 			select {
 			case <-c.inflightSem:
@@ -1033,7 +1069,7 @@ func (g *connGate) snapshot() (maxSlots, running int) {
 // immediately on death), giving the provider a floor of connections that
 // stay hot independent of traffic. Callers pair preWarm with idleTimeout==0
 // so these connections are never torn down for being idle.
-func runConnSlot(ctx context.Context, reqCh <-chan *Request, prioCh <-chan *Request, hotReqCh <-chan *Request, hotPrioCh <-chan *Request, hotIdleBodyCh <-chan *Request, bgCh <-chan *Request, factory ConnFactory, inflight int, statInflight int, streamInflight int, abortDrainBytes int64, auth Auth, userAgent string, idleTimeout time.Duration, stallTimeout time.Duration, keepaliveInterval time.Duration, keepaliveCommand string, gate *connGate, stats *providerStats, providerName string, wg *sync.WaitGroup, preWarm bool) {
+func runConnSlot(ctx context.Context, reqCh <-chan *Request, prioCh <-chan *Request, hotReqCh <-chan *Request, hotPrioCh <-chan *Request, hotIdleBodyCh <-chan *Request, spreadCh <-chan *Request, bgCh <-chan *Request, factory ConnFactory, inflight int, statInflight int, streamInflight int, abortDrainBytes int64, auth Auth, userAgent string, idleTimeout time.Duration, stallTimeout time.Duration, keepaliveInterval time.Duration, keepaliveCommand string, gate *connGate, stats *providerStats, providerName string, wg *sync.WaitGroup, preWarm bool) {
 	defer wg.Done()
 
 	// Shared read buffer persists across reconnections to avoid re-growing.
@@ -1075,6 +1111,10 @@ func runConnSlot(ctx context.Context, reqCh <-chan *Request, prioCh <-chan *Requ
 				case firstReq, ok = <-reqCh:
 					if !ok {
 						return // channel closed, shut down
+					}
+				case firstReq, ok = <-spreadCh:
+					if !ok {
+						return
 					}
 				case firstReq, ok = <-bgLane:
 					if !ok {
@@ -1168,6 +1208,7 @@ func runConnSlot(ctx context.Context, reqCh <-chan *Request, prioCh <-chan *Requ
 		nc.hotReqCh = hotReqCh
 		nc.hotPrioCh = hotPrioCh
 		nc.hotIdleBodyCh = hotIdleBodyCh
+		nc.spreadCh = spreadCh
 		nc.bgCh = bgCh
 		nc.keepaliveInterval = keepaliveInterval
 		nc.keepaliveCommand = keepaliveCommand
@@ -1472,6 +1513,7 @@ mainLoop:
 			case req, ok = <-hotReq:
 			case req, ok = <-coldPrio:
 			case req, ok = <-reqLane:
+			case req, ok = <-c.spreadLane():
 			case req, ok = <-bgLane:
 			case <-c.wake:
 				// A reply completed: the pipeline may be idle now, or the
@@ -2001,7 +2043,7 @@ func (c *NNTPConnection) readerLoop() {
 		if req.heldPrio {
 			<-c.prioBodySem
 		}
-		c.releaseBackground(req)
+		c.releaseDispatched(req)
 		c.pokeWriter()
 
 		// If we hit a timeout, cancellation-related network error, or protocol
@@ -2222,12 +2264,13 @@ type providerGroup struct {
 	hotReqCh      chan *Request // unbuffered; hot (connected) connections read this
 	hotPrioCh     chan *Request // unbuffered; hot priority connections read this
 	hotIdleBodyCh chan *Request // unbuffered; only connections with no body in flight read this
+	spreadCh      chan *Request // unbuffered; only cold slots and connections with nothing outstanding read this
 	bgCh          chan *Request // background lane; read only when prioCh and reqCh are empty, capped while foreground is recent
 	gate          *connGate
 	stats         providerStats
 	cancel        context.CancelFunc // cancels this group's slot goroutines
 	p             Provider           // original config; used for auto-reconnect
-	hits          hitRecord          // backups only: whether a STAT hit can be believed
+	hits          hitRecord          // whether a STAT hit nobody else backs up can be believed
 	silence       silenceRecord      // how long the provider has not answered
 	spreadSem     chan struct{}      // bounds the connections spread STATs hold; see WithSpreadStats
 
@@ -2508,6 +2551,7 @@ func (c *Client) newProviderGroup(p Provider, index int) (*providerGroup, ConnFa
 		hotReqCh:      make(chan *Request),
 		hotPrioCh:     make(chan *Request),
 		hotIdleBodyCh: make(chan *Request),
+		spreadCh:      make(chan *Request),
 		bgCh:          make(chan *Request, p.Connections),
 		spreadSem:     make(chan struct{}, max(1, p.Connections/2)),
 		gate:          gate,
@@ -2618,7 +2662,7 @@ func (c *Client) launchConnSlots(g *providerGroup, p Provider, factory ConnFacto
 			idleTimeout = 0
 		}
 		c.wg.Add(1)
-		go runConnSlot(g.ctx, g.reqCh, g.prioCh, g.hotReqCh, g.hotPrioCh, g.hotIdleBodyCh, g.bgCh, factory, inflight, statInflight, streamInflight, abortDrain, p.Auth, p.UserAgent, idleTimeout, stall, kaInterval, kaCmd, g.gate, &g.stats, g.name, &c.wg, preWarm)
+		go runConnSlot(g.ctx, g.reqCh, g.prioCh, g.hotReqCh, g.hotPrioCh, g.hotIdleBodyCh, g.spreadCh, g.bgCh, factory, inflight, statInflight, streamInflight, abortDrain, p.Auth, p.UserAgent, idleTimeout, stall, kaInterval, kaCmd, g.gate, &g.stats, g.name, &c.wg, preWarm)
 	}
 }
 
@@ -2940,8 +2984,8 @@ func (c *Client) confirmUnanswered(
 		}
 		var resp Response
 		var ok, done bool
-		if id := statMessageID(payload); id != nil && g.p.Backup {
-			resp, ok, done = c.statBackup(ctx, g, id, payload, ln, window)
+		if id := statMessageID(payload); id != nil {
+			resp, ok, done = c.statProven(ctx, g, id, payload, ln.escalated(true), window)
 		} else {
 			resp, ok, done = c.tryGroupResilient(ctx, g, payload, bodyWriter, onMeta, ln.escalated(true), window, nil)
 		}
@@ -3355,6 +3399,8 @@ func (c *Client) tryGroupAttempt(
 
 	var hotCh chan *Request
 	var coldCh chan *Request
+	var sharedCh chan *Request
+	var patience <-chan time.Time
 	switch ln {
 	case LanePriority:
 		hotCh = g.hotPrioCh
@@ -3366,11 +3412,14 @@ func (c *Client) tryGroupAttempt(
 	default:
 		hotCh = g.hotReqCh
 		coldCh = g.reqCh
-		if req.spread {
-			// With no idle connection to hand it to (below), waking a cold one
-			// beats queueing behind another lookup.
-			hotCh = nil
-		}
+	}
+	if req.spread {
+		// With no idle connection to hand it to (below), it wakes a cold one or
+		// waits for one to finish: either beats queueing behind another lookup.
+		hotCh, coldCh = nil, g.spreadCh
+		t := time.NewTimer(spreadPatience)
+		defer t.Stop()
+		patience = t.C
 	}
 
 	// A priority BODY prefers a connection with no body in flight. NNTP replies
@@ -3406,6 +3455,12 @@ func (c *Client) tryGroupAttempt(
 					// terminal error names the saturation instead of arriving bare.
 					return Response{Err: &AttemptTimeoutError{Provider: g.name, Timeout: attemptTimeout, Phase: PhaseDispatch}}, false, false
 				case coldCh <- req:
+					dispatched = true
+				case <-patience:
+					// Every connection is kept busy: a place in a queue is
+					// better than none.
+					patience, sharedCh = nil, g.reqCh
+				case sharedCh <- req:
 					dispatched = true
 				case reply, received := <-late.responseCh():
 					if late.collect(c, reply, received) {
@@ -3732,6 +3787,8 @@ func (c *Client) doSendWithRetry(ctx context.Context, r SendReq, respCh chan Res
 	if isArticleRead(payload) {
 		late = &lateReplies{miss: &miss, lastMiss: &lastResp, hasMiss: &hasResp, lastErr: &lastErr}
 		defer late.cancelPending()
+	} else {
+		statID = nil
 	}
 
 	// Track providers that returned 430 so we can skip others sharing the same
@@ -3804,6 +3861,10 @@ func (c *Client) doSendWithRetry(ctx context.Context, r SendReq, respCh chan Res
 		}
 	}
 
+	if statID != nil {
+		start = c.openWithTrusted(candidates[:choosable], start)
+	}
+
 	// Escalation: pass 0 runs every provider at its base attempt window (a
 	// quiet provider costs one window before failover, exactly as before).
 	// Only when the WHOLE pass produced nothing but expired-awaiting-response
@@ -3825,10 +3886,18 @@ func (c *Client) doSendWithRetry(ctx context.Context, r SendReq, respCh chan Res
 	// one per provider inside it.
 	var now time.Time
 
+	// mainsAfter returns the mains that come after this attempt.
+	mainsAfter := func(attempt int) []*providerGroup {
+		rest := make([]*providerGroup, 0, n-attempt-1)
+		for a := attempt + 1; a < n; a++ {
+			rest = append(rest, candidates[(start+a)%n])
+		}
+		return rest
+	}
 	// askRest asks several mains about a STAT at once and reports whether that
 	// ended the request.
-	askRest := func(groups, backups []*providerGroup, window time.Duration) bool {
-		hit, cancelled := c.statAll(ctx, groups, backups, statID, payload, ln, window, &skipHosts, &skipCount, late)
+	askRest := func(groups, backups []*providerGroup, claim *probeResult, window time.Duration) bool {
+		hit, cancelled := c.statAll(ctx, groups, backups, claim, statID, payload, ln, window, &skipHosts, &skipCount, late)
 		if cancelled {
 			respCh <- Response{Err: c.stopErr(ctx)}
 			return true
@@ -3841,7 +3910,7 @@ func (c *Client) doSendWithRetry(ctx context.Context, r SendReq, respCh chan Res
 	}
 	spread := statID != nil && ln != LaneBackground && spreadStats(ctx)
 	if spread {
-		if askRest(candidates, c.backupsFor(r.ArticleDate, retNow), confirmWindow) {
+		if askRest(candidates, c.backupsFor(r.ArticleDate, retNow), nil, confirmWindow) {
 			return
 		}
 		n = 0 // the mains have been asked
@@ -3963,12 +4032,8 @@ func (c *Client) doSendWithRetry(ctx context.Context, r SendReq, respCh chan Res
 
 				if raceable && late.responseCh() == nil {
 					// Build remaining mains and race them in parallel via STAT.
-					rest := make([]*providerGroup, 0, n-attempt-1)
-					for a := attempt + 1; a < n; a++ {
-						rest = append(rest, candidates[(start+a)%n])
-					}
 					delivered, cancelled, raceErr := c.raceCandidates(
-						ctx, rest, statPayload, payload, bodyWriter, onMeta,
+						ctx, mainsAfter(attempt), statPayload, payload, bodyWriter, onMeta,
 						&skipHosts, &skipCount, respCh, &miss, late,
 					)
 					if cancelled {
@@ -3988,16 +4053,20 @@ func (c *Client) doSendWithRetry(ctx context.Context, r SendReq, respCh chan Res
 					break // all remaining mains were probed in the race
 				}
 				if statID != nil && late.responseCh() == nil {
-					rest := make([]*providerGroup, 0, n-attempt-1)
-					for a := attempt + 1; a < n; a++ {
-						rest = append(rest, candidates[(start+a)%n])
-					}
-					if askRest(rest, nil, 0) {
+					if askRest(mainsAfter(attempt), nil, nil, 0) {
 						return
 					}
 					break // all remaining mains were asked
 				}
 				continue
+			}
+			// A main caught in a false hit is only believed about this one when
+			// another main or the body says the same.
+			if statID != nil && resp.StatusCode == 223 && g.hits.suspect(time.Now()) {
+				if askRest(mainsAfter(attempt), nil, &probeResult{g: g, resp: resp, ok: true}, 0) {
+					return
+				}
+				break
 			}
 			// Success.
 			respCh <- resp
@@ -4077,7 +4146,7 @@ func (c *Client) doSendWithRetry(ctx context.Context, r SendReq, respCh chan Res
 			var resp Response
 			var ok, cancelled bool
 			if statID != nil {
-				resp, ok, cancelled = c.statBackup(ctx, g, statID, payload, ln, 0)
+				resp, ok, cancelled = c.statProven(ctx, g, statID, payload, ln, 0)
 				late.noteSpent(g, resp, ok)
 			} else {
 				resp, ok, cancelled = c.tryGroupResilient(ctx, g, payload, bodyWriter, onMeta, ln.escalated(post430), 0, late)

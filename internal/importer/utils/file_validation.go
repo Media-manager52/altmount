@@ -15,8 +15,8 @@ import (
 // Examples not matched: "samplemovie.mkv", "Free.Samples.mkv" (plural)
 var sampleProofPattern = regexp.MustCompile(`(?i)(^|[^a-zA-Z0-9])(sample|proof)(?:[^a-zA-Z0-9]|$)`)
 
-// isSampleOrProof checks if a filename looks like a sample or proof file
-func isSampleOrProof(filename string, size int64) bool {
+// IsSampleOrProof checks if a filename looks like a sample or proof file
+func IsSampleOrProof(filename string, size int64) bool {
 	// If file is larger than 200MB, it's likely not a sample/proof file
 	if size > 200*1024*1024 {
 		return false
@@ -77,7 +77,7 @@ func IsAllowedFile(filename string, size int64, allowedExtensions []string, filt
 	}
 
 	// Check if file is a sample or proof
-	if filterSamples && isSampleOrProof(filename, size) {
+	if filterSamples && IsSampleOrProof(filename, size) {
 		return false
 	}
 

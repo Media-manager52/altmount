@@ -153,6 +153,11 @@ func (l *lateReplies) collect(c *Client, resp Response, ok bool) bool {
 	}
 	p.group.resetEscalationBreaker()
 	p.group.silence.end()
+	if resp.StatusCode == 223 && p.group.hits.suspect(time.Now()) {
+		// Not an answer until it is proven; confirmUnanswered asks for that.
+		*l.lastErr = fmt.Errorf("%s: %w: a hit nobody confirmed", p.group.name, ErrArticleUnconfirmed)
+		return false
+	}
 	switch resp.StatusCode {
 	case 430, 423:
 		l.miss.add(p.group)

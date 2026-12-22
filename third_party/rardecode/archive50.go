@@ -539,7 +539,7 @@ func (a *archive50) readBlockHeader(r byteReader) (*blockHeader50, error) {
 	if h.flags&block5HasData > 0 {
 		h.dataSize = int64(b.uvarint())
 	}
-	if len(b) < extraSize {
+	if extraSize < 0 || len(b) < extraSize {
 		return nil, ErrCorruptBlockHeader
 	}
 	h.data = b.bytes(len(b) - extraSize)
@@ -547,7 +547,7 @@ func (a *archive50) readBlockHeader(r byteReader) (*blockHeader50, error) {
 	// read header extra records
 	for len(b) > 0 {
 		size = int(b.uvarint())
-		if len(b) < size {
+		if size < 0 || len(b) < size {
 			return nil, ErrCorruptBlockHeader
 		}
 		data := readBuf(b.bytes(size))

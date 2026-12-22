@@ -164,9 +164,9 @@ func TestFeed_YencMultiPart(t *testing.T) {
 
 // --- Feed: output buffer pre-sizing ---
 
-// yencHeaderPrefix truncates article just after the header line that switches
+// yencHeaderPrefix truncates article one byte after the header line that switches
 // the decoder into body mode (=ypart for multi-part, =ybegin otherwise), so a
-// test can observe the destination buffer before any payload lands in it.
+// test can observe the destination buffer as the payload starts.
 func yencHeaderPrefix(t *testing.T, article []byte) []byte {
 	t.Helper()
 	i := bytes.Index(article, []byte("=ypart "))
@@ -180,7 +180,7 @@ func yencHeaderPrefix(t *testing.T, article []byte) []byte {
 	if end < 0 {
 		t.Fatal("unterminated yEnc header line")
 	}
-	return article[:i+end+2]
+	return article[:i+end+3]
 }
 
 func TestFeed_YencPresizesBuffer(t *testing.T) {
@@ -206,8 +206,8 @@ func TestFeed_YencPresizesBuffer(t *testing.T) {
 			if r.YEnc.PartSize != payload {
 				t.Fatalf("PartSize = %d, want %d", r.YEnc.PartSize, payload)
 			}
-			if decoded.Len() != 0 {
-				t.Fatalf("decoded.Len() = %d, want 0 (no payload fed yet)", decoded.Len())
+			if decoded.Len() != 1 {
+				t.Fatalf("decoded.Len() = %d, want 1 (one payload byte fed)", decoded.Len())
 			}
 			if decoded.Cap() < payload {
 				t.Errorf("decoded.Cap() = %d, want >= %d", decoded.Cap(), payload)

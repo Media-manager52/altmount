@@ -204,7 +204,7 @@ func (rh *rarProcessor) AnalyzeRarContentFromNzb(ctx context.Context, rarFiles [
 	aggregatedFiles, err := rardecode.ListArchiveInfo(mainRarFile, opts...)
 	reordered := isReordered(normalizedFiles)
 	if stderrors.Is(err, rardecode.ErrBadVolumeNumber) {
-		ordered, orderErr := rh.orderByOwnNumber(ctx, normalizedFiles, segStore)
+		ordered, orderErr := rh.orderByOwnNumber(ctx, normalizedFiles, password, segStore)
 		if orderErr != nil {
 			return nil, orderErr
 		}
