@@ -51,6 +51,10 @@ type HoleHooks struct {
 	// OnHole returns the pad/fail decision for a missing segment, identified
 	// by its index in the file's segment space.
 	OnHole func(segIndex int, segID string) holes.Decision
+	// OnUnconfirmedHole is OnHole for a segment some provider never answered
+	// about: it may be padded for this read but must not be remembered as
+	// missing. Nil means OnHole decides.
+	OnUnconfirmedHole func(segIndex int) holes.Decision
 	// KnownHoles reports segments already known missing: those are
 	// zero-filled immediately, without any fetch (replay pre-pad).
 	KnownHoles func(segIndex int) bool
@@ -204,6 +208,13 @@ func (e *DataCorruptionError) Error() string {
 
 func (e *DataCorruptionError) Unwrap() error {
 	return e.UnderlyingErr
+}
+
+func (h *HoleHooks) decide(segIndex int, segID string, err error) holes.Decision {
+	if h.OnUnconfirmedHole != nil && errors.Is(err, nntppool.ErrArticleUnconfirmed) {
+		return h.OnUnconfirmedHole(segIndex)
+	}
+	return h.OnHole(segIndex, segID)
 }
 
 // MissVerdict records what re-checking a missing article found. A 430 is not
@@ -723,7 +734,7 @@ func (b *UsenetReader) downloadSegmentWithRetry(ctx context.Context, seg *segmen
 					_ = b.segmentStore.Put(seg.Id, data)
 				}
 				return data, nil
-			case ctx.Err() != nil && !errors.Is(err, nntppool.ErrArticleNotFound):
+			case ctx.Err() != nil && (!errors.Is(err, nntppool.ErrArticleNotFound) || errors.Is(err, nntppool.ErrArticleUnconfirmed)):
 				// This reader is going away; let a follower take over.
 				art.releaseLead(lead)
 				return nil, err
@@ -767,6 +778,13 @@ const maxMissRechecks = 1
 // file in issue #749.
 func (b *UsenetReader) fetchWithRetry(ctx context.Context, cp pool.NntpClient, seg *segment, segIdx int, art *articleBuf) ([]byte, error) {
 	data, err := b.fetchAttempts(ctx, cp, seg, segIdx, art)
+	if b.priority && errors.Is(err, nntppool.ErrArticleUnconfirmed) {
+		// Every provider that answered said it is gone and the last one stayed
+		// silent for its whole window. Playback goes on as for any other miss,
+		// without calling it confirmed.
+		return data, &missError{segmentID: seg.Id, verdict: MissUnresolved,
+			err: fmt.Errorf("%w (%w)", nntppool.ErrArticleNotFound, err)}
+	}
 	if !errors.Is(err, nntppool.ErrArticleNotFound) {
 		return data, err
 	}
@@ -907,6 +925,9 @@ func (b *UsenetReader) fetchAttempts(ctx context.Context, cp pool.NntpClient, se
 		retry.RetryIf(func(err error) bool {
 			if errors.Is(err, nntppool.ErrArticleNotFound) {
 				return false // permanent failure — do not retry
+			}
+			if b.priority && errors.Is(err, nntppool.ErrArticleUnconfirmed) {
+				return false // the silent provider has had its widest window
 			}
 			return true
 		}),
@@ -1097,7 +1118,7 @@ func (b *UsenetReader) downloadManager(ctx context.Context) {
 					// of failing the stream, when the owner's hole hook
 					// approves.
 					if b.holeHooks != nil && b.holeHooks.OnHole != nil &&
-						b.holeHooks.OnHole(s.loaderIdx, s.Id) == holes.DecisionPad {
+						b.holeHooks.decide(s.loaderIdx, s.Id, err) == holes.DecisionPad {
 						b.log.InfoContext(taskCtx, "zero-filling missing segment",
 							"file_segment_index", s.loaderIdx)
 						s.SetData(make([]byte, s.End+1))

@@ -93,6 +93,15 @@ func getFileInfo(
 		}
 	}
 
+	// The text in front of the quoted name is a release name, never a volume name.
+	// Taking it costs the first volume ("grp-movie.rar") its suffix and its base, so
+	// it would be read as an archive of its own and its .r00 siblings as a set
+	// without a start. The volume keeps its posted name; it never reaches the user.
+	postedVolume := fromSubjectHeader && !fromSidecar && HasRarMagic(file.First16KB) && IsRarFile(subjectFilename)
+	if postedVolume {
+		filename = subjectFilename
+	}
+
 	// Gap 4: Correct extension based on magic bytes when filename appears obfuscated.
 	// This handles files that were uploaded with a wrong or missing extension.
 	if !fromSidecar {
@@ -103,7 +112,7 @@ func getFileInfo(
 	// A PAR2-sourced name is authoritative, so trust it even when the obfuscation heuristic
 	// flags it (e.g. a short base like "yay.rar"); overriding it would split a multi-volume
 	// RAR set whose first volume PAR2 named differently from its .rNN continuations.
-	if !fromPar2 && !fromSidecar && nzbFilenameStem != "" && (filename == "" || isProbablyObfuscated(filename)) {
+	if !fromPar2 && !fromSidecar && !postedVolume && nzbFilenameStem != "" && (filename == "" || isProbablyObfuscated(filename)) {
 		ext := filepath.Ext(filename)
 		// An NZB named after its file ("The.Movie.mkv.nzb") already carries the
 		// extension in the stem; don't double it.

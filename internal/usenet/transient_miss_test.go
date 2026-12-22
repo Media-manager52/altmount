@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/javi11/nntppool/v5"
+	"github.com/kipsilabs/altmount/internal/holes"
 	"github.com/kipsilabs/altmount/internal/pool"
 	"github.com/kipsilabs/altmount/internal/testsupport/fakepool"
 	"github.com/kipsilabs/altmount/internal/testsupport/segments"
@@ -159,5 +160,48 @@ func TestTransientMiss_ImportProfileDoesNotRecheck(t *testing.T) {
 
 	if n := fp.StatCalls(); n != 0 {
 		t.Errorf("import profile issued %d existence checks, want 0", n)
+	}
+}
+
+// TestTransientMiss_SilentProviderKeepsPlaying covers an article every
+// answering provider denied while another never answered: playback treats it
+// as a miss at once, but does not call it confirmed.
+func TestTransientMiss_SilentProviderKeepsPlaying(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	fp := fakepool.New()
+	fp.SetBehavior(segments.MessageID(0), fakepool.SegmentBehavior{Bytes: segments.Payload(0, 16)})
+	fp.SetBehavior(segments.MessageID(1), fakepool.SegmentBehavior{Err: nntppool.ErrArticleUnconfirmed})
+
+	ur := newReaderForTest(t, ctx, fp, buildEagerRange(ctx, t, 2, 16), 2)
+	ur.Start()
+
+	_, err := io.ReadAll(ur)
+	var dce *DataCorruptionError
+	if !errors.As(err, &dce) || !errors.Is(err, nntppool.ErrArticleNotFound) {
+		t.Fatalf("want a missing-article DataCorruptionError, got %v", err)
+	}
+	if dce.MissVerdict != MissUnresolved || dce.SegmentID != segments.MessageID(1) {
+		t.Errorf("verdict = %v for %q, want MissUnresolved for %q", dce.MissVerdict, dce.SegmentID, segments.MessageID(1))
+	}
+	if n := fp.PerMessageBodyCalls(segments.MessageID(1)); n != 1 {
+		t.Errorf("issued %d body calls, want 1: the silent provider has had its window", n)
+	}
+	if n := fp.StatPriorityCalls(); n != 0 {
+		t.Errorf("issued %d priority STATs, want none", n)
+	}
+
+	// With hole hooks it is padded, but never reported as a hole.
+	ur = newReaderForTest(t, ctx, fp, buildEagerRange(ctx, t, 2, 16), 2)
+	WithHoleHooks(&HoleHooks{
+		OnHole:            func(int, string) holes.Decision { t.Error("reported as a hole"); return holes.DecisionFail },
+		OnUnconfirmedHole: func(int) holes.Decision { return holes.DecisionPad },
+	})(ur)
+	ur.Start()
+	got, err := io.ReadAll(ur)
+	if err != nil || string(got) != string(segments.Payload(0, 16))+string(make([]byte, 16)) {
+		t.Fatalf("got %q, err %v; want the first segment and zeros", got, err)
 	}
 }
