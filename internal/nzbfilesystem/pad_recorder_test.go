@@ -164,3 +164,28 @@ func TestOnHoleDoesNotRaceClose(t *testing.T) {
 	}()
 	wg.Wait()
 }
+
+// A segment some provider never answered about is padded for the open handle
+// only: the next reader has to ask for it again.
+func TestUnconfirmedHoleIsNotRemembered(t *testing.T) {
+	mvf := &MetadataVirtualFile{
+		name: "movie.mkv",
+		ctx:  context.Background(),
+		meta: &fileHandleMeta{FileSize: 100 << 20, SegmentData: make([]*metapb.SegmentData, 200)},
+	}
+	hooks := mvf.holeHooks()
+	if d := hooks.OnUnconfirmedHole(7); d != holes.DecisionPad {
+		t.Fatalf("decision = %v, want pad", d)
+	}
+	if hooks.KnownHoles(7) {
+		t.Fatal("an unconfirmed miss was remembered as a hole")
+	}
+	// Together they still count against the caps.
+	last := holes.DecisionPad
+	for i := range 150 {
+		last = hooks.OnUnconfirmedHole(20 + i)
+	}
+	if last != holes.DecisionFail {
+		t.Fatalf("decision after 151 unconfirmed misses = %v, want fail", last)
+	}
+}

@@ -78,8 +78,9 @@ func (mvf *MetadataVirtualFile) holeHooks() *usenet.HoleHooks {
 			fingerprint:   fingerprint,
 		}
 		mvf.holeHooksVal = &usenet.HoleHooks{
-			OnHole:     mvf.onHole,
-			KnownHoles: mvf.isKnownHole,
+			OnHole:            mvf.onHole,
+			OnUnconfirmedHole: mvf.onUnconfirmedHole,
+			KnownHoles:        mvf.isKnownHole,
 		}
 		if mvf.patchSource != nil {
 			mvf.holeHooksVal.PatchLookup = mvf.patchLookup
@@ -151,6 +152,26 @@ func (mvf *MetadataVirtualFile) onHole(segIndex int, segID string) holes.Decisio
 			segBytes:      segBytes,
 			fingerprint:   mvf.holeMeta.fingerprint,
 		})
+	}
+	return holes.DecisionPad
+}
+
+// onUnconfirmedHole is the verdict for a segment that may still exist at a
+// provider which did not answer. It counts against the same caps for as long as
+// the handle is open, but nothing is recorded: the next reader asks again.
+func (mvf *MetadataVirtualFile) onUnconfirmedHole(segIndex int) holes.Decision {
+	mvf.holeMu.Lock()
+	mvf.unconfirmedHoles.Add(segIndex)
+	var acc holes.Accumulator
+	acc.Load(mvf.holeAcc.Runs())
+	for _, run := range mvf.unconfirmedHoles.Runs() {
+		acc.AddRun(run)
+	}
+	mvf.holeMu.Unlock()
+
+	segBytes := avgSegBytes(mvf.holeMeta.fileSize, mvf.holeMeta.totalSegments)
+	if holes.Classify(acc.Runs(), mvf.holeMeta.fileSize, segBytes) != holes.VerdictDegraded {
+		return holes.DecisionFail
 	}
 	return holes.DecisionPad
 }

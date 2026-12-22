@@ -55,6 +55,20 @@ func isDefinitiveFastFailMiss(err error) bool {
 	return errors.Is(err, nntppool.ErrArticleNotFound)
 }
 
+// sweepOptions are the parts of a statIDsWithBoundedRetries call only some
+// callers need.
+type sweepOptions struct {
+	// missGrace, when set, is how long after its first miss the sweep still
+	// waits for the other answers; it then returns what it has, without an
+	// error.
+	missGrace time.Duration
+	// priorMissing and priorReported are the definitive answers the caller
+	// already holds. A sweep split into chunks is judged dead on all of them:
+	// one bad chunk of a half-damaged release is not a dead release, and
+	// stopping there would leave the caller without a verdict.
+	priorMissing, priorReported int
+}
+
 // statIDsWithBoundedRetries checks ids, retrying for as long as each attempt
 // shrinks the unanswered set (at least fastFailStatMaxAttempts times, within
 // fastFailStatBudget overall). Successful and definitively missing ids leave
@@ -74,6 +88,7 @@ func statIDsWithBoundedRetries(
 	patchIdx PatchIndex,
 	articleDate time.Time,
 	budget time.Duration,
+	opts sweepOptions,
 ) (missing map[string]error, unverified []string, err error) {
 	if budget <= 0 {
 		budget = fastFailStatBudget
@@ -102,7 +117,7 @@ func statIDsWithBoundedRetries(
 		statCtx, cancel := context.WithTimeout(sweepCtx, pool.StatManyTimeout(len(remaining), maxConnections, attemptTimeout))
 		reported := make(map[string]bool, len(remaining))
 		transient := make(map[string]error, len(remaining))
-		definitive := 0
+		definitive := len(seen) - len(remaining) // answered by earlier attempts
 		deadEarly := false
 
 		for result := range hedgedStatMany(statCtx, client, remaining, maxConnections, articleDate) {
@@ -124,6 +139,10 @@ func statIDsWithBoundedRetries(
 			if isDefinitiveFastFailMiss(result.Err) {
 				missing[result.MessageID] = result.Err
 				definitive++
+				if opts.missGrace > 0 && len(missing) == 1 {
+					grace := time.AfterFunc(opts.missGrace, cancel)
+					defer grace.Stop()
+				}
 				if stopOnMissing {
 					if ctxErr := ctx.Err(); ctxErr != nil {
 						cancel()
@@ -132,7 +151,7 @@ func statIDsWithBoundedRetries(
 					cancel()
 					return missing, nil, nil
 				}
-				if releaseLooksDead(len(missing), definitive) {
+				if releaseLooksDead(opts.priorMissing+len(missing), opts.priorReported+definitive) {
 					// The answers so far already condemn the release; the
 					// STATs still in flight are slow 430 lookups that cannot
 					// change it and only hold the import and the connections.
@@ -177,6 +196,9 @@ func statIDsWithBoundedRetries(
 		if len(remaining) == 0 {
 			return missing, nil, nil
 		}
+		if opts.missGrace > 0 && len(missing) > 0 {
+			return missing, remaining, nil
+		}
 		if deadEarly {
 			return missing, remaining, fmt.Errorf("%w: %d segment(s) left unverified once %d misses condemned the release",
 				ErrFastFailInconclusive, len(remaining), len(missing))
@@ -202,7 +224,7 @@ func statIDsWithBoundedRetries(
 		// waiting them out adds tens of seconds and changes nothing.
 		stalled := attempt >= fastFailStatMaxAttempts && !converging
 		overBudget := sweepCtx.Err() != nil || time.Since(sweepStart)+delay >= budget
-		if stalled || overBudget || releaseLooksDead(len(missing), len(ids)-len(remaining)) {
+		if stalled || overBudget || releaseLooksDead(opts.priorMissing+len(missing), opts.priorReported+len(ids)-len(remaining)) {
 			return missing, remaining, fmt.Errorf("%w: %d segment(s) remained unverified after %d attempts: %w",
 				ErrFastFailInconclusive, len(remaining), attempt, lastErr)
 		}
@@ -446,6 +468,32 @@ func FastFailCheckFiles(
 	stopFileOnFirstMiss bool,
 	articleDate time.Time,
 ) ([]FastFailFileResult, error) {
+	return FastFailMapDamage(ctx, files, nil, poolManager, segmentSamplePercentage, maxConnections, timeout, progressTracker, patchIdx, stopFileOnFirstMiss, articleDate)
+}
+
+// FastFailMapDamage is FastFailCheckFiles for a release already known to miss
+// the articles in knownMissing, normally the release probe's own finds. With
+// stopFileOnFirstMiss set they condemn their files and sets before anything is
+// asked: a sweep that has to find the damage again asks for hundreds of
+// articles, and its sample may well not include the one that is gone. Without
+// it they are ignored, since the extent of the damage is then judged from an
+// unbiased sample.
+func FastFailMapDamage(
+	ctx context.Context,
+	files []FastFailFile,
+	knownMissing []string,
+	poolManager pool.Manager,
+	segmentSamplePercentage int,
+	maxConnections int,
+	timeout time.Duration,
+	progressTracker progress.ProgressTracker,
+	patchIdx PatchIndex,
+	stopFileOnFirstMiss bool,
+	articleDate time.Time,
+) ([]FastFailFileResult, error) {
+	// Only releases with missing articles get here, so many answers are misses.
+	ctx = nntppool.WithSpreadStats(ctx)
+
 	if !poolManager.HasPool() {
 		return nil, fmt.Errorf("cannot fast-fail import: usenet connection pool is nil")
 	}
@@ -548,6 +596,44 @@ func FastFailCheckFiles(
 		}
 	}
 
+	condemnSet := func(fileIdx int) {
+		condemnFile(fileIdx)
+		key := files[fileIdx].GroupKey
+		if key == "" {
+			return
+		}
+		brokenGroups[key] = struct{}{}
+		for idx := range files {
+			if files[idx].GroupKey == key {
+				condemnFile(idx)
+			}
+		}
+	}
+
+	if len(knownMissing) > 0 {
+		known := make(map[string]struct{}, len(knownMissing))
+		for _, id := range knownMissing {
+			known[id] = struct{}{}
+		}
+		for fileIdx, file := range files {
+			if !stopFileOnFirstMiss && file.GroupKey == "" {
+				continue // judged on its own sample, as a share of it
+			}
+			for _, seg := range file.Segments {
+				if seg == nil {
+					continue
+				}
+				if _, gone := known[seg.Id]; gone {
+					results[fileIdx].Broken = true
+					results[fileIdx].MissingSegmentIDs = append(results[fileIdx].MissingSegmentIDs, seg.Id)
+				}
+			}
+			if results[fileIdx].Broken && len(results[fileIdx].MissingSegmentIDs) > results[fileIdx].KnownGapCount {
+				condemnSet(fileIdx)
+			}
+		}
+	}
+
 	// Definitive answers accumulated across chunks, so a sweep that turns
 	// inconclusive can still be settled when the release is plainly dead.
 	var definitiveMissing, definitiveReported int
@@ -597,10 +683,14 @@ func FastFailCheckFiles(
 			ids[i] = job.segID
 		}
 
-		missingByID, unverified, err := statIDsWithBoundedRetries(ctx, usenetPool, ids, maxConnections, timeout, timeout, false, patchIdx, articleDate, fastFailStatBudget)
+		missingByID, unverified, err := statIDsWithBoundedRetries(ctx, usenetPool, ids, maxConnections, timeout, timeout, false, patchIdx, articleDate, fastFailStatBudget,
+			sweepOptions{priorMissing: definitiveMissing, priorReported: definitiveReported})
 		if err != nil && !errors.Is(err, ErrFastFailInconclusive) {
 			return nil, err
 		}
+
+		definitiveMissing += len(missingByID)
+		definitiveReported += len(toCheck) - len(unverified)
 
 		for _, job := range toCheck {
 			if _, missing := missingByID[job.segID]; missing {
@@ -610,14 +700,7 @@ func FastFailCheckFiles(
 					brokenGroups[job.groupKey] = struct{}{}
 				}
 				if stopFileOnFirstMiss {
-					condemnFile(job.fileIdx)
-					if job.groupKey != "" {
-						for idx := range files {
-							if files[idx].GroupKey == job.groupKey {
-								condemnFile(idx)
-							}
-						}
-					}
+					condemnSet(job.fileIdx)
 				}
 			}
 			advance()
@@ -637,8 +720,6 @@ func FastFailCheckFiles(
 		if err == nil {
 			continue
 		}
-		definitiveMissing += len(missingByID)
-		definitiveReported += len(toCheck) - len(unverified)
 		if !releaseLooksDead(definitiveMissing, definitiveReported) {
 			return nil, err
 		}

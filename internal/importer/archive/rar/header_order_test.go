@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/javi11/nntppool/v5"
 	"github.com/javi11/rardecode/v2"
 	"github.com/kipsilabs/altmount/internal/importer/parser"
 	"github.com/kipsilabs/altmount/internal/peernet/archivehdr/archivetest"
@@ -24,12 +25,14 @@ func TestOrderByHeader(t *testing.T) {
 		numbers []int // by file; -1 = not RAR 5, -2 = unreadable
 		want    bool
 		reads   int64 // 0 = do not care
+		wantErr bool
 	}{
-		{"shuffled", []int{2, 0, 3, 1}, true, 4},
-		{"duplicate", []int{0, 1, 1, 3}, false, 0},
-		{"gap", []int{0, 1, 3, 4}, false, 0},
-		{"unreadable volume", []int{0, -2, 2, 1}, false, 0},
-		{"not RAR 5 costs one read", []int{-1, 0, 1, 2}, false, 1},
+		{"shuffled", []int{2, 0, 3, 1}, true, 4, false},
+		{"duplicate", []int{0, 1, 1, 3}, false, 0, false},
+		{"gap", []int{0, 1, 3, 4}, false, 0, false},
+		{"volume that is gone", []int{0, -3, 2, 1}, false, 0, false},
+		{"provider failure", []int{0, -2, 2, 1}, false, 0, true},
+		{"not RAR 5 costs one read", []int{-1, 0, 1, 2}, false, 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var files []parser.ParsedFile
@@ -40,19 +43,21 @@ func TestOrderByHeader(t *testing.T) {
 				files = append(files, parser.ParsedFile{Filename: name, Size: int64(n)})
 			}
 			var reads atomic.Int64
-			got, ok := orderByHeader(context.Background(), files, 3, func(_ context.Context, f parser.ParsedFile) ([]byte, error) {
+			got, err := orderByHeader(context.Background(), files, 3, func(_ context.Context, f parser.ParsedFile) ([]byte, error) {
 				reads.Add(1)
 				switch n := byName[f.Filename]; n {
 				case -1:
 					return []byte("Rar!\x1a\x07\x00 old archive without a number in front"), nil
 				case -2:
 					return nil, broken
+				case -3:
+					return nil, fmt.Errorf("fetch: %w", nntppool.ErrArticleNotFound)
 				default:
 					return volumeHead(n), nil
 				}
 			})
-			if ok != tc.want {
-				t.Fatalf("ok = %v, want %v", ok, tc.want)
+			if (got != nil) != tc.want || (err != nil) != tc.wantErr {
+				t.Fatalf("ordered = %v, err = %v, want %v and error %v", got != nil, err, tc.want, tc.wantErr)
 			}
 			if tc.reads != 0 && reads.Load() != tc.reads {
 				t.Fatalf("read %d volumes, want %d", reads.Load(), tc.reads)

@@ -438,6 +438,73 @@ func probeMissesOnlySidecars(files []validation.FastFailFile, missingIDs []strin
 	return true
 }
 
+// cheapTails is how many files can have their last articles looked at without
+// holding a refusal up.
+const cheapTails = 8
+
+// deadArticlesPastEnd is the parser's FindDeadArticlesPastEnd, skipped when its
+// answer cannot matter. That takes strict, meaning damage is neither tolerated
+// nor repaired. A release with widespread damage is then lost whatever its
+// tails look like, and so is one that is a single archive set once an article
+// inside one of its volumes is gone. Only the volumes with a miss are looked at
+// to tell.
+func (proc *Processor) deadArticlesPastEnd(ctx context.Context, files []nzbparser.NzbFile, ff []validation.FastFailFile, verdict validation.ProbeVerdict, strict bool) map[int]int {
+	if strict && verdict.Widespread() && len(files) > cheapTails {
+		// Dead tails are a few articles per file, not a quarter of a release.
+		// Among a handful of small files they can be, and looking is cheap.
+		return nil
+	}
+	if strict && isSingleSet(ff) {
+		missing := make(map[string]struct{}, len(verdict.MissingIDs))
+		for _, id := range verdict.MissingIDs {
+			missing[id] = struct{}{}
+		}
+		var damaged []nzbparser.NzbFile
+		var misses [][]int // their positions, per damaged file, ascending
+		for i, f := range ff {
+			if f.GroupKey == "" {
+				continue
+			}
+			var at []int
+			for pos, seg := range f.Segments {
+				if _, gone := missing[seg.GetId()]; gone {
+					at = append(at, pos)
+				}
+			}
+			if len(at) > 0 {
+				damaged = append(damaged, files[i])
+				misses = append(misses, at)
+			}
+		}
+		if proc.parser.AnyTailAlive(ctx, damaged) {
+			return nil
+		}
+		keep := proc.parser.FindDeadArticlesPastEnd(ctx, damaged)
+		for i, at := range misses {
+			if n, trimmed := keep[i]; !trimmed || at[0] < n {
+				return nil
+			}
+		}
+	}
+	return proc.parser.FindDeadArticlesPastEnd(ctx, files)
+}
+
+// isSingleSet reports whether every file that matters belongs to the same
+// archive set.
+func isSingleSet(ff []validation.FastFailFile) bool {
+	key := ""
+	for _, f := range ff {
+		if len(f.Segments) == 0 || isSidecarFile(f.Filename) {
+			continue
+		}
+		if f.GroupKey == "" || key != "" && f.GroupKey != key {
+			return false
+		}
+		key = f.GroupKey
+	}
+	return key != ""
+}
+
 func isSidecarFile(filename string) bool {
 	switch strings.ToLower(filepath.Ext(filename)) {
 	case ".nfo", ".sfv", ".txt", ".srr", ".jpg", ".jpeg", ".png", ".nzb", ".md5":
@@ -518,6 +585,7 @@ func (proc *Processor) preParseFastFail(ctx context.Context, n *nzbparser.Nzb, c
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	probeTook := time.Since(probeStart)
 	missing := verdict.Missing
 	acceptableMissingPercent := cfg.GetAcceptableMissingSegmentsPercentage()
 
@@ -557,7 +625,8 @@ func (proc *Processor) preParseFastFail(ctx context.Context, n *nzbparser.Nzb, c
 		// damage, so the miss may mean nothing at all: have the caller trim
 		// them and check again before judging the release.
 		if proc.parser != nil {
-			if keep := proc.parser.FindDeadArticlesPastEnd(ctx, n.Files); len(keep) > 0 {
+			if keep := proc.deadArticlesPastEnd(ctx, n.Files, fastFailFiles, verdict,
+				acceptableMissingPercent == 0 && !repairOnImport(cfg, category, downloadID)); len(keep) > 0 {
 				return nil, nil, nil, &articlesPastEndError{keep: keep}
 			}
 		}
@@ -583,7 +652,8 @@ func (proc *Processor) preParseFastFail(ctx context.Context, n *nzbparser.Nzb, c
 		if proc.log != nil {
 			proc.log.DebugContext(ctx, "Fast-fail release probe found a missing segment, escalating to per-file sweep",
 				"files", len(fastFailFiles),
-				"probe_duration", time.Since(probeStart))
+				"probe_duration", probeTook,
+				"tail_check_duration", time.Since(probeStart)-probeTook)
 		}
 
 		// Report progress within the 0–10% band so the queue item doesn't appear
@@ -595,9 +665,17 @@ func (proc *Processor) preParseFastFail(ctx context.Context, n *nzbparser.Nzb, c
 			fastFailTracker = proc.broadcaster.CreateTracker(queueID, 0, 10).WithStage("Mapping missing segments")
 		}
 
-		results, err = validation.FastFailCheckFiles(
+		if acceptableMissingPercent == 0 && isSingleSet(fastFailFiles) && !probeMissesOnlySidecars(fastFailFiles, verdict.MissingIDs) {
+			// The whole release is one archive set and it has lost an article.
+			// There is nothing left to map: what survives is at most a sidecar.
+			results = validation.DeadReleaseResults(fastFailFiles, verdict.MissingIDs)
+			break
+		}
+
+		results, err = validation.FastFailMapDamage(
 			ctx,
 			fastFailFiles,
+			verdict.MissingIDs,
 			proc.poolManager,
 			cfg.Import.SegmentSamplePercentage,
 			concurrency,

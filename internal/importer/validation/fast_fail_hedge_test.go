@@ -240,8 +240,9 @@ func TestFastFailReleaseProbeHedgesWhenArrivalsStall(t *testing.T) {
 // hedge can get an answer for is slow at the provider itself; three 2 s
 // attempts on it held a healthy import for 4.5 s in the bench. The release
 // probe answers "damaged?" from a sample, and the articles it never sampled
-// are handled at stream time — so is this one. The per-file sweep, which maps
-// exactly which files are broken, keeps waiting.
+// are handled at stream time — so is this one, once it has been asked about a
+// second time on its own. The per-file sweep, which maps exactly which files
+// are broken, keeps waiting.
 func TestFastFailReleaseProbeToleratesAFewUnverifiedStragglers(t *testing.T) {
 	client := newDelayedStatClient(nil, nil)
 	client.alwaysDelay = map[string]time.Duration{"seg-40": 10 * time.Second}
@@ -252,11 +253,23 @@ func TestFastFailReleaseProbeToleratesAFewUnverifiedStragglers(t *testing.T) {
 	if err != nil || missing {
 		t.Fatalf("FastFailReleaseProbe = (%v, %v), want (false, nil): 63 of 64 answered healthy", missing, err)
 	}
-	if elapsed > 2500*time.Millisecond {
-		t.Fatalf("probe took %s, want one attempt (the 2 s ceiling), not retries on the one slow article", elapsed)
+	if limit := 2*time.Second + stragglerTimeout + 500*time.Millisecond; elapsed > limit {
+		t.Fatalf("probe took %s, want at most %s on the one slow article", elapsed, limit)
 	}
-	if got := client.callCount("seg-40"); got > 2 {
-		t.Fatalf("slow article STATs = %d, want at most 2 (original + hedge)", got)
+	if got := client.callCount("seg-40"); got > 4 {
+		t.Fatalf("slow article STATs = %d, want at most 4 (original + hedge, twice)", got)
+	}
+}
+
+// A miss is slower to come than a hit, so the article nobody had answered for
+// yet is the likeliest to be gone. Passing without it let damaged releases in.
+func TestFastFailReleaseProbeAsksAboutStragglersAgain(t *testing.T) {
+	client := newDelayedStatClient(map[string][]error{"seg-40": {nntppool.ErrArticleNotFound}}, nil)
+	client.alwaysDelay = map[string]time.Duration{"seg-40": 2200 * time.Millisecond}
+
+	missing, err := FastFailReleaseProbe(context.Background(), probeFile(64), fastFailPoolManager{client: client}, 100, 64, 30*time.Second, nil, time.Time{})
+	if err != nil || !missing {
+		t.Fatalf("FastFailReleaseProbe = (%v, %v), want (true, nil): the slow article is gone", missing, err)
 	}
 }
 

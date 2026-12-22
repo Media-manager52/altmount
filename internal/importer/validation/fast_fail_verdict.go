@@ -8,6 +8,8 @@ import (
 	"math/rand"
 	"time"
 
+	"github.com/javi11/nntppool/v5"
+
 	"github.com/kipsilabs/altmount/internal/holes"
 	metapb "github.com/kipsilabs/altmount/internal/metadata/proto"
 	"github.com/kipsilabs/altmount/internal/pool"
@@ -22,6 +24,21 @@ import (
 // connections are what the next import's STATs queue behind.
 const probeFirstWave = 8
 
+const (
+	// firstWaveTimeout bounds the first wave's first attempt. A miss has been
+	// to every provider, one of them asked to prove itself with a body, before
+	// it is a miss; cutting that short only starts it over. A miss found by
+	// another article ends the wave long before, see firstWaveMissGrace.
+	firstWaveTimeout = 13 * time.Second
+	// firstWaveMissGrace is how long the first wave waits for its other
+	// answers once an article is known to be gone. They can only turn
+	// "damaged" into "dead", which is not worth a slow lookup.
+	firstWaveMissGrace = time.Second
+	// stragglerTimeout bounds the second question about the few articles the
+	// rest of the sample left unanswered.
+	stragglerTimeout = 3 * time.Second
+)
+
 // ProbeVerdict is what the release probe learned from its sample.
 type ProbeVerdict struct {
 	// Missing reports a definitive 430/423 on at least one sampled article.
@@ -31,6 +48,16 @@ type ProbeVerdict struct {
 	Dead bool
 	// MissingIDs are the sampled articles found missing.
 	MissingIDs []string
+	// Answered is how many sampled articles got a definitive answer, set when
+	// the first wave found a miss.
+	Answered int
+}
+
+// Widespread reports damage far beyond stray articles: at least five misses
+// making up at least half of the answers. The first wave always holds the
+// release's edges, so two or three misses can be one file's dead tail.
+func (v ProbeVerdict) Widespread() bool {
+	return len(v.MissingIDs) >= 5 && 2*len(v.MissingIDs) >= v.Answered && v.Answered > 0
 }
 
 // FastFailReleaseProbeVerdict runs the release probe in two waves: a small
@@ -128,13 +155,13 @@ func FastFailReleaseProbeVerdict(
 
 	// The first wave is swept to completion, not cancelled on the first miss:
 	// its misses are counted to tell a dead post from a damaged one.
-	missing, unverified, err := statIDsWithBoundedRetries(probeCtx, usenetPool, first, maxConnections, timeout, probeTimeout, false, patchIdx, articleDate, min(fastFailStatBudget, checkBudget))
+	missing, unverified, err := statIDsWithBoundedRetries(nntppool.WithSpreadStats(probeCtx), usenetPool, first, maxConnections, timeout, min(timeout, firstWaveTimeout), false, patchIdx, articleDate, min(fastFailStatBudget, checkBudget), sweepOptions{missGrace: firstWaveMissGrace})
 	if err != nil && len(missing) == 0 {
 		return ProbeVerdict{}, err
 	}
 	if len(missing) > 0 {
-		v := ProbeVerdict{Missing: true, MissingIDs: keys(missing)}
 		reported := len(first) - len(unverified)
+		v := ProbeVerdict{Missing: true, MissingIDs: keys(missing), Answered: reported}
 		if releaseLooksDead(len(missing), reported) {
 			v.Dead = true
 			slog.InfoContext(ctx, "Fast-fail release probe judged the release dead from its first wave",
@@ -151,7 +178,7 @@ func FastFailReleaseProbeVerdict(
 	if restBudget <= 0 {
 		return ProbeVerdict{}, fmt.Errorf("%w: release probe budget spent on its first wave", ErrFastFailInconclusive)
 	}
-	missing, restUnverified, err := statIDsWithBoundedRetries(probeCtx, usenetPool, rest, maxConnections, timeout, probeTimeout, true, patchIdx, articleDate, restBudget)
+	missing, restUnverified, err := statIDsWithBoundedRetries(probeCtx, usenetPool, rest, maxConnections, timeout, probeTimeout, true, patchIdx, articleDate, restBudget, sweepOptions{})
 	if err != nil {
 		if len(missing) > 0 {
 			// A definitive miss before running out of patience for the rest;
@@ -167,6 +194,18 @@ func FastFailReleaseProbeVerdict(
 			return ProbeVerdict{}, nil
 		}
 		return ProbeVerdict{}, err
+	}
+	if len(missing) == 0 && len(restUnverified) > 0 {
+		// The few articles without an answer are the likeliest to be gone: a
+		// miss is what takes a provider long. Ask about them once more, on
+		// their own, before passing without them.
+		again, still, err := statIDsWithBoundedRetries(nntppool.WithSpreadStats(probeCtx), usenetPool, restUnverified, maxConnections, timeout, min(timeout, stragglerTimeout), true, patchIdx, articleDate, stragglerTimeout, sweepOptions{})
+		if ctx.Err() != nil {
+			return ProbeVerdict{}, ctx.Err()
+		}
+		if err == nil || len(again) > 0 {
+			missing, restUnverified = again, still
+		}
 	}
 	if len(missing) == 0 {
 		logPass(len(first)-len(unverified)+len(rest)-len(restUnverified), false)

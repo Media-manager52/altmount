@@ -986,6 +986,8 @@ type MetadataVirtualFile struct {
 	// guards it (hole hooks run on download goroutines).
 	holeMu       sync.Mutex
 	holeAcc      *holes.Accumulator
+	// unconfirmedHoles are segments padded without every provider's answer.
+	unconfirmedHoles holes.Accumulator
 	holeHooksVal *usenet.HoleHooks
 	holeOnce     sync.Once
 	holeMeta     holeMetaSnapshot // set in holeHooks(); see holeMetaSnapshot doc
@@ -1637,8 +1639,8 @@ func (mvf *MetadataVirtualFile) tryServeFromRandomReadCache(readCtx context.Cont
 		return 0, false
 	}
 	rel := off - segStart
-	if int64(rn) <= rel {
-		return 0, false
+	if int64(rn) < rel+int64(want) {
+		return 0, false // the caller's own read reports what is missing
 	}
 	// Only cache when we got the whole segment; partial data is more
 	// trouble than it's worth.
@@ -2834,11 +2836,16 @@ func (mvf *MetadataVirtualFile) updateFileHealthOnError(dataCorruptionErr *usene
 }
 
 // confirmSegmentMissing re-checks a segment a stream read reported as missing,
-// returning false only when the article is provably still there. Anything else
-// returns true so the caller proceeds exactly as it did before.
+// returning false only when the article is provably still there, or when some
+// provider never answered about it. Anything else returns true so the caller
+// proceeds exactly as it did before.
 func (mvf *MetadataVirtualFile) confirmSegmentMissing(ctx context.Context, dcErr *usenet.DataCorruptionError) bool {
 	if !usenet.IsArticleNotFound(dcErr.UnderlyingErr) {
 		return true
+	}
+
+	if errors.Is(dcErr.UnderlyingErr, nntppool.ErrArticleUnconfirmed) {
+		return false
 	}
 
 	// The reader already asked; asking again costs a round trip under mvf.mu

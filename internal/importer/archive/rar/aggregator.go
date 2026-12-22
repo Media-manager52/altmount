@@ -164,15 +164,20 @@ func ProcessArchive(ctx context.Context, opts ProcessArchiveOptions) error {
 			defer wg.Done()
 			if groupHasVolumeGap(g) {
 				orderer, ok := rarProcessor.(interface {
-					OrderByOwnNumber(context.Context, []parser.ParsedFile) ([]parser.ParsedFile, bool)
+					OrderByOwnNumber(context.Context, []parser.ParsedFile) ([]parser.ParsedFile, error)
 				})
 				var ordered []parser.ParsedFile
 				if ok {
 					orderMu.Lock()
-					ordered, ok = orderer.OrderByOwnNumber(ctx, g)
+					var err error
+					ordered, err = orderer.OrderByOwnNumber(ctx, g)
 					orderMu.Unlock()
+					if err != nil {
+						groupResults[idx] = groupResult{firstName: g[0].Filename, err: err}
+						return
+					}
 				}
-				if !ok {
+				if ordered == nil {
 					slog.WarnContext(ctx, "Skipping RAR archive group with missing volume(s)",
 						"first_file", g[0].Filename, "parts", len(g))
 					groupResults[idx] = groupResult{firstName: g[0].Filename, skipped: true}

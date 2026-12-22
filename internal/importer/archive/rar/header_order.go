@@ -82,10 +82,11 @@ func rar5VolumeNumber(head []byte) (int, bool) {
 // own header. Posters do mislabel volumes ("part02" holding volume 3) or number
 // them at random on purpose; the data is complete, but following the names then
 // fails. It acts only when the numbers are exactly 0..n-1, so a set with a gap
-// or a duplicate is left alone.
-func (rh *rarProcessor) orderByOwnNumber(ctx context.Context, files []parser.ParsedFile, store usenet.SegmentStore) ([]parser.ParsedFile, bool) {
+// or a duplicate is left alone and gives nil. An error means the numbers could
+// not be read this time.
+func (rh *rarProcessor) orderByOwnNumber(ctx context.Context, files []parser.ParsedFile, store usenet.SegmentStore) ([]parser.ParsedFile, error) {
 	if rh.poolManager == nil || len(files) < 2 {
-		return nil, false
+		return nil, nil
 	}
 	cfg := rh.configGetter()
 	timeout := time.Duration(cfg.Import.ReadTimeoutSeconds) * time.Second
@@ -109,7 +110,7 @@ func (rh *rarProcessor) orderByOwnNumber(ctx context.Context, files []parser.Par
 }
 
 // OrderByOwnNumber is orderByOwnNumber for a set whose names already look incomplete.
-func (rh *rarProcessor) OrderByOwnNumber(ctx context.Context, files []parser.ParsedFile) ([]parser.ParsedFile, bool) {
+func (rh *rarProcessor) OrderByOwnNumber(ctx context.Context, files []parser.ParsedFile) ([]parser.ParsedFile, error) {
 	return rh.orderByOwnNumber(ctx, files, rh.newSegmentCache())
 }
 
@@ -138,7 +139,13 @@ func checkReorderedIsWhole(files []rardecode.ArchiveFileInfo) error {
 	return nil
 }
 
-func orderByHeader(ctx context.Context, files []parser.ParsedFile, parallel int, read func(context.Context, parser.ParsedFile) ([]byte, error)) ([]parser.ParsedFile, bool) {
+func orderByHeader(ctx context.Context, files []parser.ParsedFile, parallel int, read func(context.Context, parser.ParsedFile) ([]byte, error)) ([]parser.ParsedFile, error) {
+	settled := func(err error) error {
+		if errors.Is(err, errNoOwnNumber) || usenet.IsArticleNotFound(err) {
+			return nil // the names are all there is to go by
+		}
+		return fmt.Errorf("read RAR volume number: %w", err)
+	}
 	numbers := make([]int, len(files))
 	one := func(ctx context.Context, i int) error {
 		head, err := read(ctx, files[i])
@@ -154,8 +161,8 @@ func orderByHeader(ctx context.Context, files []parser.ParsedFile, parallel int,
 	}
 	// One volume first: most sets that get here are RAR 4 or really damaged, and
 	// those should cost one article and not one per volume.
-	if one(ctx, 0) != nil {
-		return nil, false
+	if err := one(ctx, 0); err != nil {
+		return nil, settled(err)
 	}
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(parallel)
@@ -167,18 +174,18 @@ func orderByHeader(ctx context.Context, files []parser.ParsedFile, parallel int,
 			return one(groupCtx, i)
 		})
 	}
-	if group.Wait() != nil {
-		return nil, false
+	if err := group.Wait(); err != nil {
+		return nil, settled(err)
 	}
 	ordered := make([]parser.ParsedFile, len(files))
 	seen := make([]bool, len(files))
 	for i, number := range numbers {
 		if number >= len(files) || seen[number] {
-			return nil, false
+			return nil, nil
 		}
 		seen[number] = true
 		ordered[number] = files[i]
 		ordered[number].Filename = canonicalVolumeName(reorderedBase, schemePart, number+1)
 	}
-	return ordered, true
+	return ordered, nil
 }

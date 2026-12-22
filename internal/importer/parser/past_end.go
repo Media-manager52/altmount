@@ -29,6 +29,10 @@ var (
 	pastEndSampleBudget = 15 * time.Second
 )
 
+// lastArticleBudget bounds the checks of files' last articles. Articles that
+// exist answer in a fraction of it.
+const lastArticleBudget = 3 * time.Second
+
 // pastEndRetryBackoff is multiplied by the attempt number between retries.
 var pastEndRetryBackoff = time.Second
 
@@ -161,8 +165,9 @@ func (p *Parser) sweepPastEnd(ctx context.Context, cp pool.NntpClient, ids []str
 // FindDeadArticlesPastEnd returns, by file index, how many articles to keep for
 // each file with dead articles listed past its end. It only reads files, so it
 // is safe alongside WarmFirstSegments; apply the result with TrimArticles once
-// the warm-up has finished. Each file costs a first-article header fetch, so
-// call it only for a release already known to have a missing article.
+// the warm-up has finished. Each file whose last article is gone costs a
+// first-article header fetch, so call it only for a release already known to
+// have a missing article.
 func (p *Parser) FindDeadArticlesPastEnd(ctx context.Context, files []nzbparser.NzbFile) map[int]int {
 	if p.poolManager == nil || !p.poolManager.HasPool() {
 		return nil
@@ -175,9 +180,10 @@ func (p *Parser) FindDeadArticlesPastEnd(ctx context.Context, files []nzbparser.
 	var candidates []pastEndCandidate
 	maxFetch := max(min(min(len(files), p.getConfig().TotalProviderConnections()), maxFetchGoroutines), 1)
 	work := concpool.New().WithMaxGoroutines(maxFetch).WithContext(ctx)
+	lastAlive := p.lastArticlesAlive(ctx, cp, files)
 	for i := range files {
 		file := &files[i]
-		if len(file.Segments) < 2 {
+		if len(file.Segments) < 2 || lastAlive[file.Segments[len(file.Segments)-1].ID] {
 			continue
 		}
 		work.Go(func(ctx context.Context) error {
@@ -200,6 +206,55 @@ func (p *Parser) FindDeadArticlesPastEnd(ctx context.Context, files []nzbparser.
 		found[c.index] = c.keep
 	}
 	return found
+}
+
+// lastArticlesAlive asks for the last article of every file and returns those
+// that exist. A file whose last article exists has no dead tail to drop, which
+// spares it the header fetch; one without an answer is simply not spared.
+func (p *Parser) lastArticlesAlive(ctx context.Context, cp pool.NntpClient, files []nzbparser.NzbFile) map[string]bool {
+	alive := make(map[string]bool, len(files))
+	ctx, cancel := context.WithTimeout(ctx, lastArticleBudget)
+	defer cancel()
+	for r := range p.statLastArticles(ctx, cp, files) {
+		if r.Err == nil {
+			alive[r.MessageID] = true
+		}
+	}
+	return alive
+}
+
+func (p *Parser) statLastArticles(ctx context.Context, cp pool.NntpClient, files []nzbparser.NzbFile) <-chan nntppool.ExistsResult {
+	ids := make([]string, 0, len(files))
+	for i := range files {
+		if n := len(files[i].Segments); n >= 2 {
+			ids = append(ids, files[i].Segments[n-1].ID)
+		}
+	}
+	return cp.ExistsMany(nntppool.WithSpreadStats(ctx), ids, nntppool.ManyOptions{
+		Concurrency: p.poolManager.StatSweepConcurrency(p.getConfig().StatConcurrency()),
+		ArticleDate: warmReleaseDate(files),
+	})
+}
+
+// AnyTailAlive reports whether the last article of at least one of the files
+// exists, as soon as one does. A missing article before it is then damage and
+// not part of a dead tail.
+func (p *Parser) AnyTailAlive(ctx context.Context, files []nzbparser.NzbFile) bool {
+	if len(files) == 0 || p.poolManager == nil || !p.poolManager.HasPool() {
+		return false
+	}
+	cp, err := p.poolManager.GetPool()
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, lastArticleBudget)
+	defer cancel()
+	for r := range p.statLastArticles(ctx, cp, files) {
+		if r.Err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // TrimArticles applies FindDeadArticlesPastEnd's result to files.

@@ -152,10 +152,18 @@ func TestTruncatedTailEphemeralReadAtIsNotSilentShortRead(t *testing.T) {
 	fp := newTruncatedTailPool(n, segSize, short)
 	mvf := newTestMVF(t, context.Background(), fp, n, segSize, 4)
 
-	start := realEnd - 70000
-	buf := make([]byte, 80000)
-	got, err := mvf.ReadAtContext(context.Background(), buf, start)
-	require.Error(t, err, "short read of %d bytes returned with nil error", got)
-	var corrupted *CorruptedFileError
-	assert.True(t, errors.As(err, &corrupted), "want *CorruptedFileError, got %T: %v", err, err)
+	for _, tc := range []struct {
+		name        string
+		start, size int64
+	}{
+		{"across two articles", realEnd - 70000, 80000 - 5240}, // ends inside the advertised file
+		{"inside the last article", realEnd - 2000, 6000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := mvf.ReadAtContext(context.Background(), make([]byte, tc.size), tc.start)
+			require.Error(t, err, "short read of %d bytes returned with nil error", got)
+			var corrupted *CorruptedFileError
+			assert.True(t, errors.As(err, &corrupted), "want *CorruptedFileError, got %T: %v", err, err)
+		})
+	}
 }

@@ -204,7 +204,11 @@ func (rh *rarProcessor) AnalyzeRarContentFromNzb(ctx context.Context, rarFiles [
 	aggregatedFiles, err := rardecode.ListArchiveInfo(mainRarFile, opts...)
 	reordered := isReordered(normalizedFiles)
 	if stderrors.Is(err, rardecode.ErrBadVolumeNumber) {
-		if ordered, ok := rh.orderByOwnNumber(ctx, normalizedFiles, segStore); ok {
+		ordered, orderErr := rh.orderByOwnNumber(ctx, normalizedFiles, segStore)
+		if orderErr != nil {
+			return nil, orderErr
+		}
+		if ordered != nil {
 			rh.log.InfoContext(ctx, "RAR volume names disagree with their headers; using the numbers in the headers",
 				"main_file", mainRarFile, "volumes", len(ordered))
 			normalizedFiles, mainRarFile, reordered = ordered, ordered[0].Filename, true
@@ -669,6 +673,10 @@ func (rh *rarProcessor) convertAggregatedFilesToRarContent(ctx context.Context, 
 
 			// Attempt to patch missing segments if needed
 			originalCovered := covered
+			if covered < part.PackedSize && isReordered(rarFiles) {
+				return nil, errors.NewNonRetryableError(
+					fmt.Sprintf("incomplete NZB data for %s (part %s): %d of %d bytes", af.Name, filepath.Base(part.Path), covered, part.PackedSize), nil)
+			}
 			sliced, covered, err = patchMissingSegment(sliced, part.PackedSize, covered)
 			if err != nil {
 				return nil, errors.NewNonRetryableError(
