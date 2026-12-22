@@ -76,8 +76,10 @@ func (r *NNTPResponse) Feed(buf []byte, out io.Writer) (consumed int, done bool,
 		return n, false, err
 	}
 	if r.eof {
-		if r.wrongPart {
+		if r.wrongPart || r.hollow() {
 			r.StatusCode = 430
+		} else {
+			r.announce()
 		}
 		return n, true, nil
 	}
@@ -134,7 +136,6 @@ func (r *NNTPResponse) decode(buf []byte, out io.Writer) (read int, err error) {
 			case rapidyenc.FormatYenc:
 				r.processYencHeader(line)
 				if r.body {
-					r.presizeOutput(out)
 					n, err := r.decodeYenc(buf, out)
 					read += int(n)
 					buf = buf[n:]
@@ -287,6 +288,8 @@ func (r *NNTPResponse) decodeYenc(buf []byte, out io.Writer) (n int64, err error
 	produced, consumed, end, _ = rapidyenc.DecodeIncremental(buf, buf, &r.State)
 
 	if produced > 0 {
+		r.announce()
+		r.presizeOutput(out)
 		r.CRC = crc32.Update(r.CRC, crc32.IEEETable, buf[:produced])
 		r.BytesDecoded += produced
 		if !r.wrongPart {
@@ -317,8 +320,25 @@ func (r *NNTPResponse) decodeYenc(buf []byte, out io.Writer) (n int64, err error
 	return n, nil
 }
 
+// announce hands the yEnc header to the caller, once. That and presizeOutput
+// claim the reply for this provider, so both wait for the first decoded byte: a
+// hollow article must leave the reply to the next provider.
+func (r *NNTPResponse) announce() {
+	if r.onMeta != nil && r.Format == rapidyenc.FormatYenc {
+		r.onMeta(r.YEnc)
+	}
+	r.onMeta = nil
+}
+
+// hollow reports an article whose yEnc header promises data that is not there:
+// the header and trailer survived in the provider's storage and the payload did
+// not. The provider does not have the article, whatever its status line says.
+func (r *NNTPResponse) hollow() bool {
+	return r.Format == rapidyenc.FormatYenc && r.BytesDecoded == 0 && r.YEnc.PartSize > 0
+}
+
 // presizeOutput grows a buffered destination to the part size announced by
-// =ybegin/=ypart, once, just before body decoding starts. Parts are typically
+// =ybegin/=ypart, once, just before the first byte is written. Parts are typically
 // ~700KB and a bytes.Buffer would otherwise reach that through a doubling chain
 // of intermediate allocations, leaving 2-3x the payload behind as garbage on
 // every article.
@@ -354,10 +374,6 @@ func (r *NNTPResponse) processYencHeader(line []byte) {
 			r.body = true
 			r.YEnc.PartSize = r.YEnc.FileSize
 			r.checkExpectedPart()
-			if r.onMeta != nil {
-				r.onMeta(r.YEnc)
-				r.onMeta = nil
-			}
 		}
 		r.YEnc.Total, _ = extractInt(line, []byte(" total="))
 	} else if bytes.HasPrefix(line, []byte("=ypart ")) {
@@ -374,10 +390,6 @@ func (r *NNTPResponse) processYencHeader(line []byte) {
 			r.YEnc.PartSize = end - r.YEnc.PartBegin
 		}
 		r.checkExpectedPart()
-		if r.onMeta != nil {
-			r.onMeta(r.YEnc)
-			r.onMeta = nil
-		}
 	} else if bytes.HasPrefix(line, []byte("=yend ")) {
 		r.hasEnd = true
 		line = line[len("=yend"):]

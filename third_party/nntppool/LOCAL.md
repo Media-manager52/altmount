@@ -13,4 +13,7 @@ Upstream: github.com/javi11/nntppool/v5 v5.0.2 (without `cmd/`), unmodified exce
   - `WithSpreadStats` for sweeps that expect misses: all mains at once, one lookup per connection. A connection with
     such a lookup in flight takes nothing else, so playback does not queue behind it.
   - A provider that has been silent for long no longer keeps misses unconfirmed.
+- `reader.go`: an article whose yEnc header and trailer arrive without any data between them counts as
+  a miss, so the next provider is asked. The header callback waits for the first decoded byte.
+- `reader_test.go`: the presize tests feed one payload byte along with the header.
 - `stat_test.go`: the backup in the fallback test must be able to deliver.

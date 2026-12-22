@@ -15,6 +15,7 @@ const (
 	missing     = "430 no such article"
 	articleBody = "body" // answered with a real yEnc article
 	hang        = "hang" // never answered
+	hollow      = "222 0 <x@h>\r\n=ybegin part=2 total=2 line=128 size=9000 name=x.bin\r\n=ypart begin=8001 end=9000\r\n=yend size=1000 part=2 pcrc32=1a25a1ba\r\n."
 )
 
 // truthServer is a provider whose STAT and BODY answers are set separately.
@@ -607,4 +608,67 @@ func TestRawStatWithExtraSpaceDoesNotPanic(t *testing.T) {
 		Provider{Host: "b:1", Factory: (&truthServer{stat: missing}).factory()})
 	(*c.mainGroups.Load())[0].hits.noteFalse(time.Now())
 	<-c.Send(context.Background(), SendReq{Payload: []byte("STAT  <x@h>\r\n")})
+}
+
+// A caught main's hit that arrives late is no better than one in time.
+func TestLateHitFromASuspectMainIsNoAnswer(t *testing.T) {
+	c := truthPool(t, Provider{Host: "a:1", Factory: (&truthServer{stat: exists}).factory()})
+	g := (*c.mainGroups.Load())[0]
+	collect := func() bool {
+		var lastErr error
+		l := &lateReplies{miss: &missSet{}, lastMiss: &Response{}, hasMiss: new(bool), lastErr: &lastErr}
+		g.lateInflight.Add(1)
+		l.pending = &lateReply{group: g, req: &Request{}, cancel: func() {}, timer: time.NewTimer(time.Hour)}
+		return l.collect(c, Response{StatusCode: 223}, true)
+	}
+	if !collect() {
+		t.Error("a main nobody has caught was not believed")
+	}
+	g.hits.noteFalse(time.Now())
+	if collect() {
+		t.Error("a main caught before was believed")
+	}
+}
+
+// Some providers keep an article's yEnc header and trailer and lose what was
+// between them. That is a miss, and the next provider's copy must get through.
+func TestHollowArticleIsAMiss(t *testing.T) {
+	empty := &truthServer{stat: exists, body: hollow}
+	whole := &truthServer{stat: exists, body: articleBody}
+	c := truthPool(t,
+		Provider{Host: "empty:1", Factory: empty.factory()},
+		Provider{Host: "whole:1", Factory: whole.factory()})
+	want := bytes.Repeat([]byte("X"), 64)
+	for range 3 {
+		body, err := c.Fetch(context.Background(), Req{MessageID: "x@h"})
+		if err != nil || !bytes.Equal(body.Bytes, want) {
+			t.Fatalf("buffered: err = %v", err)
+		}
+		var streamed bytes.Buffer
+		metas := 0
+		_, err = c.Fetch(context.Background(), Req{MessageID: "x@h", Writer: &streamed, OnMeta: func(m YEncMeta) {
+			metas++
+			if m.PartSize != 64 {
+				t.Errorf("got the hollow article's header: %+v", m)
+			}
+		}})
+		if err != nil || !bytes.Equal(streamed.Bytes(), want) || metas != 1 {
+			t.Fatalf("streamed: err = %v, %d bytes, %d headers", err, streamed.Len(), metas)
+		}
+	}
+
+	c = truthPool(t, Provider{Host: "empty:1", Factory: empty.factory()})
+	if _, err := c.Fetch(context.Background(), Req{MessageID: "x@h"}); !errors.Is(err, ErrArticleNotFound) {
+		t.Fatalf("err = %v, want ErrArticleNotFound", err)
+	}
+}
+
+// Nor does a hollow article prove a provider's word.
+func TestHollowArticleProvesNothing(t *testing.T) {
+	c := truthPool(t,
+		Provider{Host: "honest:1", Factory: (&truthServer{stat: missing, body: missing}).factory()},
+		Provider{Host: "empty:1", Factory: (&truthServer{stat: exists, body: hollow}).factory()})
+	if _, err := c.Exists(WithSpreadStats(context.Background()), Req{MessageID: "x@h"}); !errors.Is(err, ErrArticleNotFound) {
+		t.Fatalf("err = %v, want ErrArticleNotFound", err)
+	}
 }
