@@ -21,6 +21,13 @@ own settings page.
 - **FUSE:** a panic in one FUSE operation fails only that request; an optional
   read-only kernel mount (`fuse.read_only`).
 - **Files:** moving a source that is already gone counts as success.
+- **Metadata backups:** a file that is unchanged since the previous backup is
+  shared with it through a hard link, so three backups take little more room
+  than one. The content is compared every night, so a copy that was damaged on
+  disk is replaced. A backup is built as `<time>.partial` and renamed when it
+  is whole. When something could not be read it is kept as `<time>.incomplete`
+  and removes no earlier backup. Folders with other names are left alone. On a
+  file system without hard links every file is copied, as before.
 - **Build:** `third_party/nntppool` is vendored (MIT, by Javier Blanco) with
   the pool changes above.
 - **Media Manager preset:** with `ALTMOUNT_PRESET=media-manager`, the first
