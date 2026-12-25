@@ -630,6 +630,14 @@ func (proc *Processor) preParseFastFail(ctx context.Context, n *nzbparser.Nzb, c
 	// widens to the pool's aggregate pipeline capacity (StatCapacity).
 	concurrency := proc.poolManager.StatSweepConcurrency(cfg.StatConcurrency())
 
+	// The files that only describe the release are checked beside it.
+	descriptions := splitDescriptions(fastFailFiles)
+	defer descriptions.stop()
+	descriptions.start(ctx, func(ctx context.Context, files []validation.FastFailFile) ([]validation.FastFailFileResult, error) {
+		return validation.FastFailCheckFiles(ctx, files, proc.poolManager, cfg.Import.SegmentSamplePercentage, concurrency,
+			proc.validationTimeout, nil, proc.patchIndex, true, releaseDate)
+	})
+
 	// Phase 1: cheap release-level probe. Sample the whole release once
 	// (segment_sample_percentage of it) and fail fast. Healthy releases — the
 	// common case — pay only this and skip the per-file sweep entirely, keeping
@@ -671,6 +679,9 @@ func (proc *Processor) preParseFastFail(ctx context.Context, n *nzbparser.Nzb, c
 		// declares are mapped from their placeholders without a STAT; the
 		// per-file sweep would only re-learn what the probe just answered.
 		results = validation.PlaceholderResults(fastFailFiles, proc.patchIndex)
+		if err := descriptions.into(ctx, results); err != nil {
+			return nil, nil, nil, err
+		}
 		if !anyBroken(results) {
 			if proc.log != nil {
 				proc.log.DebugContext(ctx, "Fast-fail release probe passed",
@@ -750,6 +761,12 @@ func (proc *Processor) preParseFastFail(ctx context.Context, n *nzbparser.Nzb, c
 			releaseDate,
 		)
 		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+
+	if verdict.Dead || missing {
+		if err := descriptions.into(ctx, results); err != nil {
 			return nil, nil, nil, err
 		}
 	}
